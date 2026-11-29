@@ -2,33 +2,27 @@ package com.elfred434.loadtify
 
 import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.LibraryMusic
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,17 +30,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.compose.NavHost
-import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
-import androidx.navigation.compose.rememberNavController
 import com.elfred434.loadtify.data.local.DownloadStatus
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.ui.MainViewModel
 import com.elfred434.loadtify.ui.components.AddToPlaylistDialog
+import com.elfred434.loadtify.ui.components.DowntifyBottomNav
+import com.elfred434.loadtify.ui.components.DowntifyTopBar
 import com.elfred434.loadtify.ui.components.MiniPlayerBar
 import com.elfred434.loadtify.ui.components.NowPlayingSheet
 import com.elfred434.loadtify.ui.screens.HomeScreen
@@ -54,77 +47,70 @@ import com.elfred434.loadtify.ui.screens.LibraryScreen
 import com.elfred434.loadtify.ui.screens.QueueScreen
 import com.elfred434.loadtify.ui.screens.SearchScreen
 import com.elfred434.loadtify.ui.screens.SettingsScreen
-import com.elfred434.loadtify.ui.theme.EmeraldPrimary
 import com.elfred434.loadtify.ui.theme.LoadtifyTheme
-import com.elfred434.loadtify.ui.theme.ObsidianBg
-import com.elfred434.loadtify.ui.theme.SurfaceDark
-import com.elfred434.loadtify.ui.theme.TextSecondary
-
-private data class BottomNavTab(
-    val route: String,
-    val label: String,
-    val icon: ImageVector
-)
+import com.elfred434.loadtify.ui.theme.NocturneAccent
+import com.elfred434.loadtify.ui.theme.NocturneBg
+import com.elfred434.loadtify.ui.theme.NocturneSurface2
+import com.elfred434.loadtify.ui.theme.NocturneText
+import java.io.File
 
 class MainActivity : ComponentActivity() {
-
     private val viewModel: MainViewModel by viewModels { MainViewModel.Factory }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        consumeShareIntent(intent)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#0F1012"))
+        )
+        handleIncomingShareIntent(intent)
 
         setContent {
             LoadtifyTheme {
-                LoadtifyRoot(viewModel = viewModel)
+                LoadtifyRootScreen(viewModel = viewModel)
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        consumeShareIntent(intent)
+        handleIncomingShareIntent(intent)
     }
 
-    private fun consumeShareIntent(intent: Intent?) {
+    private fun handleIncomingShareIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (!shared.isNullOrBlank()) {
-                viewModel.handleIncomingSharedText(shared)
-                intent.removeExtra(Intent.EXTRA_TEXT)
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            val urlRegex = Regex("https?://\\S+")
+            val extractedUrl = urlRegex.find(sharedText)?.value ?: sharedText.trim()
+            if (extractedUrl.isNotBlank()) {
+                viewModel.handleSharedText(extractedUrl)
             }
         }
     }
 }
 
 @Composable
-private fun LoadtifyRoot(viewModel: MainViewModel) {
-    val navController = rememberNavController()
+fun LoadtifyRootScreen(viewModel: MainViewModel) {
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val exploreState by viewModel.exploreState.collectAsStateWithLifecycle()
-    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
-    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
-    val userSettings by viewModel.userSettings.collectAsStateWithLifecycle()
-    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    val ytDlpVersion by viewModel.ytDlpVersion.collectAsStateWithLifecycle()
-
-    var showNowPlaying by remember { mutableStateOf(false) }
-    var trackForPlaylistDialog by remember { mutableStateOf<TrackEntity?>(null) }
-
-    val notifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
     ) { }
 
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            if (ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
+
+    var currentTab by remember { mutableStateOf("home") }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
@@ -134,193 +120,266 @@ private fun LoadtifyRoot(viewModel: MainViewModel) {
 
     LaunchedEffect(Unit) {
         viewModel.navigationRequest.collect { route ->
-            navController.navigate(route) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
-                }
-                launchSingleTop = true
-                restoreState = true
-            }
+            currentTab = route
         }
     }
 
-    val navTabs = remember {
-        listOf(
-            BottomNavTab("home", "Accueil", Icons.Rounded.Home),
-            BottomNavTab("search", "Recherche", Icons.Rounded.Search),
-            BottomNavTab("queue", "Télécharg.", Icons.Rounded.Download),
-            BottomNavTab("library", "Bibliothèque", Icons.Rounded.LibraryMusic),
-            BottomNavTab("settings", "Paramètres", Icons.Rounded.Settings)
-        )
+    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+    val recentTracks by viewModel.recentTracks.collectAsStateWithLifecycle()
+    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+    val settings by viewModel.userSettings.collectAsStateWithLifecycle()
+    val ytDlpVersion by viewModel.ytDlpVersion.collectAsStateWithLifecycle()
+    val playerState by viewModel.player.state.collectAsStateWithLifecycle()
+
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val resolvedCollection by viewModel.resolvedCollection.collectAsStateWithLifecycle()
+
+    val linkInput by viewModel.linkInput.collectAsStateWithLifecycle()
+    val isResolvingLink by viewModel.isResolvingLink.collectAsStateWithLifecycle()
+    val homeResolvedCollection by viewModel.homeResolvedCollection.collectAsStateWithLifecycle()
+    val linkError by viewModel.linkError.collectAsStateWithLifecycle()
+
+    val trendingTracks by viewModel.trendingTracks.collectAsStateWithLifecycle()
+    val isLoadingTrending by viewModel.isLoadingTrending.collectAsStateWithLifecycle()
+    val selectedChartGenre by viewModel.selectedChartGenre.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+
+    var nowPlayingExpanded by remember { mutableStateOf(false) }
+    var trackForPlaylistDialog by remember { mutableStateOf<TrackEntity?>(null) }
+
+    val downloadedKeys = remember(allTracks) {
+        allTracks.map { "${it.artist.trim().lowercase()}|${it.title.trim().lowercase()}" }.toSet()
     }
 
-    val activeDownloads = remember(downloadTasks) {
+    val activeDownloadsCount = remember(downloadTasks) {
         downloadTasks.count {
             it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING
         }
     }
 
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: "home"
+    fun shareTrackFile(track: TrackEntity) {
+        runCatching {
+            val file = File(track.filePath)
+            if (!file.exists()) return
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                file
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "${track.title} - ${track.artist}")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(Intent.createChooser(shareIntent, "Partager ${track.title}"))
+        }
+    }
 
     Scaffold(
-        containerColor = ObsidianBg,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            Column {
-                MiniPlayerBar(
-                    playerState = playerState,
-                    onExpand = { showNowPlaying = true },
-                    onTogglePlayPause = viewModel.playerController::togglePlayPause,
-                    onNext = viewModel.playerController::next
+        containerColor = NocturneBg,
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = NocturneSurface2,
+                    contentColor = NocturneText,
+                    actionColor = NocturneAccent
                 )
-                NavigationBar(containerColor = SurfaceDark) {
-                    navTabs.forEach { tab ->
-                        val selected = currentRoute == tab.route
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
-                                if (tab.route == "queue" && activeDownloads > 0) {
-                                    BadgedBox(
-                                        badge = {
-                                            Badge(containerColor = EmeraldPrimary) {
-                                                Text(activeDownloads.toString())
-                                            }
-                                        }
-                                    ) {
-                                        Icon(tab.icon, contentDescription = tab.label)
-                                    }
-                                } else {
-                                    Icon(tab.icon, contentDescription = tab.label)
-                                }
-                            },
-                            label = { Text(tab.label, maxLines = 1) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = EmeraldPrimary,
-                                selectedTextColor = EmeraldPrimary,
-                                indicatorColor = EmeraldPrimary.copy(alpha = 0.14f),
-                                unselectedIconColor = TextSecondary,
-                                unselectedTextColor = TextSecondary
-                            )
-                        )
+            }
+        },
+        topBar = {
+            DowntifyTopBar(
+                onLogoClick = { currentTab = "home" },
+                onSubmitQuery = { query ->
+                    val trimmed = query.trim()
+                    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                        currentTab = "home"
+                        viewModel.resolveHomeLink(trimmed)
+                    } else if (trimmed.isNotBlank()) {
+                        currentTab = "search"
+                        viewModel.executeSearch(trimmed)
                     }
                 }
+            )
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(NocturneBg)
+                    .navigationBarsPadding()
+            ) {
+                MiniPlayerBar(
+                    playerState = playerState,
+                    onExpand = { nowPlayingExpanded = true },
+                    onToggleShuffle = { viewModel.player.toggleShuffle() },
+                    onPrevious = { viewModel.player.previous() },
+                    onTogglePlayPause = { viewModel.player.togglePlayPause() },
+                    onNext = { viewModel.player.next() },
+                    onCycleRepeat = { viewModel.player.cycleRepeatMode() },
+                    onDismissPlayer = { viewModel.player.dismissPlayer() }
+                )
+                DowntifyBottomNav(
+                    currentRoute = currentTab,
+                    activeDownloadsCount = activeDownloadsCount,
+                    hasUpdateAvailable = updateState.availableRelease != null,
+                    onNavigate = { currentTab = it }
+                )
             }
         }
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = "home",
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .background(NocturneBg)
+                .padding(top = innerPadding.calculateTopPadding())
         ) {
-            composable("home") {
-                HomeScreen(
-                    exploreState = exploreState,
+            when (currentTab) {
+                "home" -> HomeScreen(
+                    linkInput = linkInput,
+                    isResolvingLink = isResolvingLink,
+                    resolvedCollection = homeResolvedCollection,
+                    linkError = linkError,
+                    trendingTracks = trendingTracks,
+                    isLoadingTrending = isLoadingTrending,
+                    selectedChartGenre = selectedChartGenre,
                     libraryTracks = allTracks,
-                    playerState = playerState,
+                    recentTracks = recentTracks,
+                    currentPlayingTrack = playerState.currentTrack,
+                    isPlaying = playerState.isPlaying,
+                    downloadTasks = downloadTasks,
+                    downloadedKeys = downloadedKeys,
+                    previewPlayingId = playerState.previewTrack?.id,
                     updateState = updateState,
-                    onSubmitLinkOrSearch = { viewModel.submitQueryOrLink(it) },
-                    onDownloadTrack = viewModel::downloadSingle,
-                    onPreviewTrack = viewModel.playerController::togglePreview,
-                    onPlayLibraryTrack = { index -> viewModel.playerController.playTracks(allTracks, index) },
-                    onOpenSettingsForUpdate = { navController.navigate("settings") }
+                    onLinkInputChange = viewModel::onLinkInputChange,
+                    onSubmitInput = { raw ->
+                        val trimmed = raw.trim()
+                        if (trimmed.isBlank()) {
+                            currentTab = "search"
+                        } else if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                            viewModel.resolveHomeLink(trimmed)
+                        } else {
+                            currentTab = "search"
+                            viewModel.executeSearch(trimmed)
+                        }
+                    },
+                    onDismissResolved = viewModel::dismissHomeResolved,
+                    onDownloadSingle = viewModel::enqueueDownload,
+                    onDownloadAllResolved = { col ->
+                        viewModel.enqueueCollection(col)
+                        viewModel.dismissHomeResolved()
+                        currentTab = "queue"
+                    },
+                    onTogglePreview = { viewModel.player.togglePreview(it) },
+                    onPlayLibraryTrack = { track, queue ->
+                        val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                        viewModel.player.playTracks(queue, idx)
+                    },
+                    onSelectChartGenre = viewModel::loadTrending,
+                    onRefreshTrending = { viewModel.loadTrending(selectedChartGenre) },
+                    onOpenLibrary = { currentTab = "library" },
+                    onOpenQueue = { currentTab = "queue" },
+                    onInstallUpdate = viewModel::downloadAndInstallUpdate
                 )
-            }
 
-            composable("search") {
-                SearchScreen(
-                    exploreState = exploreState,
-                    libraryTracks = allTracks,
-                    playerState = playerState,
-                    onQueryChange = viewModel::updateQueryInput,
-                    onSubmit = { viewModel.submitQueryOrLink() },
-                    onDownloadSingle = viewModel::downloadSingle,
-                    onDownloadAll = viewModel::downloadAll,
-                    onPreviewToggle = viewModel.playerController::togglePreview
+                "search" -> SearchScreen(
+                    query = searchQuery,
+                    isSearching = isSearching,
+                    results = searchResults,
+                    resolvedCollection = resolvedCollection,
+                    downloadedKeys = downloadedKeys,
+                    previewPlayingId = playerState.previewTrack?.id,
+                    onQueryChange = viewModel::onSearchQueryChange,
+                    onSearch = { viewModel.executeSearch() },
+                    onDownloadSingle = viewModel::enqueueDownload,
+                    onDownloadAllCollection = { col ->
+                        viewModel.enqueueCollection(col)
+                        currentTab = "queue"
+                    },
+                    onDismissCollection = viewModel::dismissResolvedCollection,
+                    onTogglePreview = { viewModel.player.togglePreview(it) }
                 )
-            }
 
-            composable("queue") {
-                QueueScreen(
-                    tasks = downloadTasks,
-                    onCancel = viewModel::cancelDownload,
-                    onRetry = viewModel::retryDownload,
-                    onRetryAllFailed = viewModel::retryAllFailedDownloads,
-                    onClearFinished = viewModel::clearFinishedDownloads
-                )
-            }
-
-            composable("library") {
-                LibraryScreen(
+                "library" -> LibraryScreen(
                     allTracks = allTracks,
                     likedTracks = likedTracks,
                     playlists = playlists,
                     currentPlayingId = playerState.currentTrack?.id,
-                    onPlayQueue = viewModel.playerController::playTracks,
+                    isPlaying = playerState.isPlaying,
+                    onPlayTrack = { track, queue ->
+                        val idx = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                        viewModel.player.playTracks(queue, idx)
+                    },
                     onToggleLike = viewModel::toggleLike,
-                    onRequestAddToPlaylist = { trackForPlaylistDialog = it },
-                    onShareTrack = viewModel::shareTrackFile,
+                    onAddToPlaylist = { trackForPlaylistDialog = it },
                     onDeleteTrack = viewModel::deleteTrack,
-                    onCreatePlaylist = { viewModel.createPlaylist(it) },
-                    onDeletePlaylist = viewModel::deletePlaylist
+                    onShareTrack = ::shareTrackFile,
+                    onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
+                    onDeletePlaylist = viewModel::deletePlaylist,
+                    onGoToHomeDownload = { currentTab = "home" }
                 )
-            }
 
-            composable("settings") {
-                SettingsScreen(
-                    settings = userSettings,
-                    updateState = updateState,
+                "queue" -> QueueScreen(
+                    tasks = downloadTasks,
+                    onRetryTask = viewModel::retryTask,
+                    onRetryAllFailed = viewModel::retryAllFailedTasks,
+                    onRemoveTask = viewModel::removeTask,
+                    onClearCompleted = viewModel::clearCompletedTasks
+                )
+
+                "settings" -> SettingsScreen(
+                    settings = settings,
+                    tracksCount = allTracks.size,
                     ytDlpVersion = ytDlpVersion,
+                    updateState = updateState,
                     onSelectFormat = viewModel::setAudioFormat,
                     onToggleAutoLyrics = viewModel::setAutoFetchLyrics,
                     onToggleExportPublicMusic = viewModel::setExportPublicMusic,
-                    onToggleAutoCheckUpdates = viewModel::setAutoCheckUpdates,
                     onUpdateYtDlpEngine = viewModel::updateYtDlpEngine,
-                    onCheckUpdatesNow = { viewModel.checkUpdates(silentIfUpToDate = false) },
-                    onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate
+                    onCheckUpdates = { viewModel.checkUpdates(silentIfUpToDate = false) },
+                    onInstallUpdate = viewModel::downloadAndInstallUpdate
                 )
             }
         }
     }
 
-    if (showNowPlaying && playerState.currentTrack != null) {
+    if (nowPlayingExpanded && playerState.currentTrack != null) {
         NowPlayingSheet(
             playerState = playerState,
-            onDismiss = { showNowPlaying = false },
-            onTogglePlayPause = viewModel.playerController::togglePlayPause,
-            onSeekTo = viewModel.playerController::seekTo,
-            onPrevious = viewModel.playerController::previous,
-            onNext = viewModel.playerController::next,
-            onToggleShuffle = viewModel.playerController::toggleShuffle,
-            onCycleRepeat = viewModel.playerController::cycleRepeatMode,
+            onDismiss = { nowPlayingExpanded = false },
+            onTogglePlayPause = { viewModel.player.togglePlayPause() },
+            onSeekTo = { viewModel.player.seekTo(it) },
+            onPrevious = { viewModel.player.previous() },
+            onNext = { viewModel.player.next() },
+            onToggleShuffle = { viewModel.player.toggleShuffle() },
+            onCycleRepeat = { viewModel.player.cycleRepeatMode() },
+            onPlayQueueIndex = { idx ->
+                if (idx in playerState.queue.indices) {
+                    viewModel.player.playTracks(playerState.queue, idx)
+                }
+            },
             onToggleLike = viewModel::toggleLike,
             onAddToPlaylist = { trackForPlaylistDialog = it },
-            onShareTrack = viewModel::shareTrackFile,
+            onShareTrack = ::shareTrackFile,
             onFetchLyrics = viewModel::refreshLyricsForTrack
         )
     }
 
-    val pendingPlaylistTrack = trackForPlaylistDialog
-    if (pendingPlaylistTrack != null) {
+    if (trackForPlaylistDialog != null) {
+        val targetTrack = trackForPlaylistDialog!!
         AddToPlaylistDialog(
             playlists = playlists,
             onDismiss = { trackForPlaylistDialog = null },
-            onSelectPlaylist = { pid ->
-                viewModel.addTrackToPlaylist(pid, pendingPlaylistTrack.id)
+            onSelectPlaylist = { playlistId ->
+                viewModel.addTrackToPlaylist(playlistId, targetTrack.id)
             },
-            onCreateAndAdd = { name ->
-                viewModel.createPlaylist(name, initialTrackId = pendingPlaylistTrack.id)
+            onCreateAndAdd = { newName ->
+                viewModel.createPlaylist(newName, initialTrackId = targetTrack.id)
             }
         )
     }

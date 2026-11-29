@@ -1,7 +1,10 @@
 package com.elfred434.loadtify.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,24 +19,26 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,261 +46,382 @@ import com.elfred434.loadtify.BuildConfig
 import com.elfred434.loadtify.data.local.UserSettings
 import com.elfred434.loadtify.model.AudioFormat
 import com.elfred434.loadtify.ui.UpdateUiState
-import com.elfred434.loadtify.ui.theme.EmeraldPrimary
-import com.elfred434.loadtify.ui.theme.SurfaceElevated
-import com.elfred434.loadtify.ui.theme.SurfaceHighlight
-import com.elfred434.loadtify.ui.theme.TextSecondary
+import com.elfred434.loadtify.ui.components.DowntifyLogoMark
+import com.elfred434.loadtify.ui.theme.NocturneAccent
+import com.elfred434.loadtify.ui.theme.NocturneBg
+import com.elfred434.loadtify.ui.theme.NocturneButtonGreen
+import com.elfred434.loadtify.ui.theme.NocturneLine2
+import com.elfred434.loadtify.ui.theme.NocturneLine3
+import com.elfred434.loadtify.ui.theme.NocturneMuted
+import com.elfred434.loadtify.ui.theme.NocturneRaised
+import com.elfred434.loadtify.ui.theme.NocturneSurface
+import com.elfred434.loadtify.ui.theme.NocturneSurface2
+import com.elfred434.loadtify.ui.theme.NocturneText
 
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
-    updateState: UpdateUiState,
+    tracksCount: Int,
     ytDlpVersion: String,
+    updateState: UpdateUiState,
     onSelectFormat: (AudioFormat) -> Unit,
     onToggleAutoLyrics: (Boolean) -> Unit,
     onToggleExportPublicMusic: (Boolean) -> Unit,
-    onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onUpdateYtDlpEngine: () -> Unit,
-    onCheckUpdatesNow: () -> Unit,
-    onDownloadAndInstallUpdate: () -> Unit
+    onCheckUpdates: () -> Unit,
+    onInstallUpdate: () -> Unit
 ) {
+    val availableRelease = updateState.availableRelease
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NocturneBg)
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 14.dp, bottom = 148.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Text("Paramètres & Mises à jour", style = MaterialTheme.typography.headlineMedium)
+            Text(
+                text = "Paramètres",
+                fontSize = 27.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = NocturneText,
+                letterSpacing = (-0.7).sp
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Qualité audio, paroles, moteur autonome et mises à jour",
+                fontSize = 13.sp,
+                color = NocturneMuted
+            )
         }
 
-        // Conflict-Free GitHub Releases In-App Updater Card
+        // 1. In-App Update Card (`GitHub Releases`)
         item {
-            Surface(
-                color = SurfaceElevated,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = EmeraldPrimary)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Mises à jour sans conflit (GitHub Releases)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Version installée : v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})\n" +
-                            "Package : ${BuildConfig.APPLICATION_ID}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NocturneSurface)
+                    .border(
+                        1.dp,
+                        if (availableRelease != null) NocturneAccent.copy(alpha = 0.5f) else NocturneLine2,
+                        RoundedCornerShape(16.dp)
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Rounded.Security,
-                            contentDescription = null,
-                            tint = EmeraldPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(Modifier.width(4.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = NocturneAccent)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "SHA-256 : ${updateState.signatureSha256.take(29)}…",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = TextSecondary
+                            text = "Mises à jour de l'application",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = NocturneText
                         )
-                    }
-
-                    if (!updateState.statusMessage.isNullOrBlank()) {
-                        Spacer(Modifier.height(8.dp))
                         Text(
-                            text = updateState.statusMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = EmeraldPrimary
-                        )
-                    }
-
-                    val rel = updateState.availableRelease
-                    if (rel != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Surface(
-                            color = SurfaceHighlight,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = rel.title,
-                                    fontWeight = FontWeight.Bold,
-                                    color = EmeraldPrimary
-                                )
-                                if (rel.notes.isNotBlank()) {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = rel.notes.take(400),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = TextSecondary
-                                    )
-                                }
-                                if (rel.selectedAsset != null) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = "APK compatible : ${rel.selectedAsset.name}",
-                                        fontSize = 11.sp,
-                                        color = TextSecondary
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (updateState.isDownloading) {
-                        Spacer(Modifier.height(10.dp))
-                        LinearProgressIndicator(
-                            progress = { (updateState.downloadProgress / 100f).coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp),
-                            color = EmeraldPrimary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Téléchargement : ${updateState.downloadProgress.toInt()}%",
+                            text = "Version installée : v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
                             fontSize = 12.sp,
-                            color = TextSecondary
+                            color = NocturneMuted
                         )
                     }
-
-                    Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            enabled = !updateState.isChecking && !updateState.isDownloading,
-                            onClick = onCheckUpdatesNow,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (updateState.isChecking) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = EmeraldPrimary
-                                )
-                            } else {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text("Vérifier")
-                        }
-
-                        if (rel != null && rel.selectedAsset != null) {
-                            Button(
-                                enabled = !updateState.isDownloading,
-                                onClick = onDownloadAndInstallUpdate,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Installer v${rel.versionName}")
-                            }
-                        }
-                    }
                 }
-            }
-        }
 
-        // Audio Format Picker
-        item {
-            Surface(
-                color = SurfaceElevated,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Format audio de téléchargement", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(8.dp))
-                    AudioFormat.entries.forEach { fmt ->
-                        Row(
+                if (availableRelease != null) {
+                    Text(
+                        text = "Nouvelle version disponible : ${availableRelease.tagName}",
+                        fontWeight = FontWeight.SemiBold,
+                        color = NocturneAccent,
+                        fontSize = 13.5.sp
+                    )
+                    if (availableRelease.notes.isNotBlank()) {
+                        Text(
+                            text = availableRelease.notes.take(280),
+                            fontSize = 12.sp,
+                            color = NocturneMuted
+                        )
+                    }
+                    if (updateState.isDownloading) {
+                        LinearProgressIndicator(
+                            progress = { (updateState.downloadProgress / 100f).coerceIn(0.02f, 1f) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onSelectFormat(fmt) }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = settings.audioFormat == fmt,
-                                onClick = { onSelectFormat(fmt) },
-                                colors = RadioButtonDefaults.colors(selectedColor = EmeraldPrimary)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(fmt.label, fontWeight = FontWeight.Medium)
-                                Text(fmt.subtitle, fontSize = 12.sp, color = TextSecondary)
-                            }
-                        }
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = NocturneAccent,
+                            trackColor = NocturneRaised
+                        )
                     }
-                }
-            }
-        }
-
-        // Toggles
-        item {
-            Surface(
-                color = SurfaceElevated,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    SettingSwitchRow(
-                        title = "Paroles synchronisées automatiques",
-                        subtitle = "Récupère et intègre les paroles .lrc depuis LRCLIB au téléchargement",
-                        checked = settings.autoFetchLyrics,
-                        onCheckedChange = onToggleAutoLyrics
-                    )
-                    SettingSwitchRow(
-                        title = "Exporter dans Musique/Loadtify",
-                        subtitle = "Rend les fichiers téléchargés visibles dans les autres lecteurs du téléphone",
-                        checked = settings.exportToPublicMusic,
-                        onCheckedChange = onToggleExportPublicMusic
-                    )
-                    SettingSwitchRow(
-                        title = "Vérifier les mises à jour au démarrage",
-                        subtitle = "Interroge automatiquement le dépôt GitHub elfred434/loadtify_mob",
-                        checked = settings.autoCheckUpdates,
-                        onCheckedChange = onToggleAutoCheckUpdates
-                    )
-                }
-            }
-        }
-
-        // Embedded Extractor Engine Maintenance
-        item {
-            Surface(
-                color = SurfaceElevated,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Build, contentDescription = null, tint = EmeraldPrimary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Moteur d'extraction audio embarqué", style = MaterialTheme.typography.titleMedium)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Version yt-dlp actuelle : $ytDlpVersion\n" +
-                            "Si YouTube modifie sa protection anti-bot, mettez à jour le binaire yt-dlp directement sur le téléphone sans réinstaller l'application.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onUpdateYtDlpEngine,
+                    Button(
+                        enabled = !updateState.isDownloading,
+                        onClick = onInstallUpdate,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = NocturneButtonGreen,
+                            contentColor = Color.White
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Mettre à jour le moteur yt-dlp (Nightly)")
+                        Text(
+                            if (updateState.isDownloading) {
+                                "Téléchargement… ${updateState.downloadProgress.toInt()}%"
+                            } else {
+                                "Télécharger et installer ${availableRelease.tagName}"
+                            }
+                        )
                     }
+                } else {
+                    if (!updateState.statusMessage.isNullOrBlank()) {
+                        Text(
+                            text = updateState.statusMessage,
+                            fontSize = 12.5.sp,
+                            color = NocturneAccent
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(NocturneSurface2)
+                            .border(1.dp, NocturneLine3, RoundedCornerShape(10.dp))
+                            .clickable(enabled = !updateState.isChecking, onClick = onCheckUpdates),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (updateState.isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = NocturneAccent
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = NocturneText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Vérifier les mises à jour sur GitHub",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = NocturneText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Audio Format Selection Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NocturneSurface)
+                    .border(1.dp, NocturneLine2, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.HighQuality, contentDescription = null, tint = NocturneAccent)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "Format audio de téléchargement",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = NocturneText
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AudioFormat.entries.forEach { fmt ->
+                        val active = settings.audioFormat == fmt
+                        NocturneOptionPill(
+                            text = fmt.id.uppercase(),
+                            active = active,
+                            onClick = { onSelectFormat(fmt) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "${settings.audioFormat.label} — ${settings.audioFormat.subtitle}",
+                    fontSize = 12.sp,
+                    color = NocturneMuted
+                )
+            }
+        }
+
+        // 3. Synced Lyrics & Public Music Folder Toggles
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NocturneSurface)
+                    .border(1.dp, NocturneLine2, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = NocturneAccent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Paroles synchronisées automatiques",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = NocturneText
+                        )
+                        Text(
+                            "Télécharge automatiquement les paroles LRC via LRCLIB.",
+                            fontSize = 12.sp,
+                            color = NocturneMuted
+                        )
+                    }
+                    Switch(
+                        checked = settings.autoFetchLyrics,
+                        onCheckedChange = onToggleAutoLyrics,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = NocturneButtonGreen
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = NocturneLine2)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = NocturneAccent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Copier dans le dossier Musique public",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = NocturneText
+                        )
+                        Text(
+                            "Rend vos morceaux visibles dans les autres lecteurs du téléphone.",
+                            fontSize = 12.sp,
+                            color = NocturneMuted
+                        )
+                    }
+                    Switch(
+                        checked = settings.exportToPublicMusic,
+                        onCheckedChange = onToggleExportPublicMusic,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = NocturneButtonGreen
+                        )
+                    )
+                }
+            }
+        }
+
+        // 4. Extractor Engine Card (`yt-dlp` + QuickJS + FFmpeg)
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NocturneSurface)
+                    .border(1.dp, NocturneLine2, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Build, contentDescription = null, tint = NocturneAccent)
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Moteur d'extraction autonome",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                            color = NocturneText
+                        )
+                        Text(
+                            "yt-dlp $ytDlpVersion · QuickJS EJS · FFmpeg",
+                            fontSize = 12.sp,
+                            color = NocturneAccent
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(NocturneSurface2)
+                        .border(1.dp, NocturneLine3, RoundedCornerShape(10.dp))
+                        .clickable(onClick = onUpdateYtDlpEngine),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = NocturneText,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            "Mettre à jour yt-dlp (Nightly)",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = NocturneText
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. Storage & Signature Info Card
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NocturneSurface)
+                    .border(1.dp, NocturneLine2, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Storage, contentDescription = null, tint = NocturneAccent)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "À propos & Stockage local",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        color = NocturneText
+                    )
+                }
+                Text(
+                    "Titres hors-ligne : $tracksCount · Aucun serveur requis",
+                    fontSize = 13.sp,
+                    color = NocturneText
+                )
+                HorizontalDivider(color = NocturneLine2)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DowntifyLogoMark(size = 20.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Loadtify · Design Nocturne Downtify 3.0 · com.elfred434.loadtify",
+                        fontSize = 11.5.sp,
+                        color = NocturneMuted
+                    )
                 }
             }
         }
@@ -303,21 +429,30 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+private fun NocturneOptionPill(
+    text: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (active) NocturneAccent.copy(alpha = 0.16f) else NocturneSurface2)
+            .border(
+                1.dp,
+                if (active) NocturneAccent else NocturneLine3,
+                RoundedCornerShape(9.dp)
+            )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(subtitle, fontSize = 12.sp, color = TextSecondary)
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) NocturneAccent else NocturneText
+        )
     }
 }

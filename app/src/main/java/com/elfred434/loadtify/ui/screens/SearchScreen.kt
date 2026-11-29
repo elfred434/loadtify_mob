@@ -1,6 +1,10 @@
 package com.elfred434.loadtify.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -14,232 +18,310 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.elfred434.loadtify.data.local.TrackEntity
+import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
-import com.elfred434.loadtify.player.PlayerUiState
-import com.elfred434.loadtify.ui.ExploreUiState
 import com.elfred434.loadtify.ui.components.CoverArtwork
-import com.elfred434.loadtify.ui.components.FormatPill
 import com.elfred434.loadtify.ui.components.ResolvedTrackRow
-import com.elfred434.loadtify.ui.theme.DangerRed
-import com.elfred434.loadtify.ui.theme.EmeraldPrimary
-import com.elfred434.loadtify.ui.theme.SurfaceElevated
-import com.elfred434.loadtify.ui.theme.TextSecondary
+import com.elfred434.loadtify.ui.theme.NocturneAccent
+import com.elfred434.loadtify.ui.theme.NocturneBg
+import com.elfred434.loadtify.ui.theme.NocturneButtonGreen
+import com.elfred434.loadtify.ui.theme.NocturneFaint
+import com.elfred434.loadtify.ui.theme.NocturneLine2
+import com.elfred434.loadtify.ui.theme.NocturneLine3
+import com.elfred434.loadtify.ui.theme.NocturneMuted
+import com.elfred434.loadtify.ui.theme.NocturneSurface
+import com.elfred434.loadtify.ui.theme.NocturneText
+import com.elfred434.loadtify.ui.theme.NocturneText2
 
 @Composable
 fun SearchScreen(
-    exploreState: ExploreUiState,
-    libraryTracks: List<TrackEntity>,
-    playerState: PlayerUiState,
+    query: String,
+    isSearching: Boolean,
+    results: List<ResolvedTrack>,
+    resolvedCollection: ResolvedCollection?,
+    downloadedKeys: Set<String>,
+    previewPlayingId: String?,
     onQueryChange: (String) -> Unit,
-    onSubmit: () -> Unit,
+    onSearch: () -> Unit,
     onDownloadSingle: (ResolvedTrack) -> Unit,
-    onDownloadAll: (ResolvedCollection) -> Unit,
-    onPreviewToggle: (ResolvedTrack) -> Unit
+    onDownloadAllCollection: (ResolvedCollection) -> Unit,
+    onDismissCollection: () -> Unit,
+    onTogglePreview: (ResolvedTrack) -> Unit
 ) {
-    val downloadedKeys = remember(libraryTracks) {
-        libraryTracks.map { "${it.artist.trim().lowercase()}|${it.title.trim().lowercase()}" }.toSet()
-    }
+    val focusManager = LocalFocusManager.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .background(NocturneBg)
+            .padding(horizontal = 16.dp)
     ) {
-        OutlinedTextField(
-            value = exploreState.queryInput,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Rechercher ou coller un lien Spotify / Deezer / YT…") },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (exploreState.queryInput.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(Icons.Rounded.Clear, contentDescription = "Effacer")
-                    }
-                }
-            },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth()
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "Recherche",
+            fontSize = 27.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = NocturneText,
+            letterSpacing = (-0.7).sp
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Titres, artistes, albums ou liens directs",
+            fontSize = 13.sp,
+            color = NocturneMuted
         )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        if (exploreState.isLoading) {
-            Column(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 42.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .weight(1f)
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(NocturneSurface)
+                    .border(1.dp, NocturneLine3, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                CircularProgressIndicator(color = EmeraldPrimary)
-                Spacer(Modifier.height(12.dp))
-                Text("Analyse des métadonnées…", color = TextSecondary)
-            }
-            return@Column
-        }
-
-        if (exploreState.errorMessage != null) {
-            Surface(
-                color = DangerRed.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = exploreState.errorMessage,
-                    color = DangerRed,
-                    modifier = Modifier.padding(14.dp)
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = NocturneMuted,
+                    modifier = Modifier.size(18.dp)
                 )
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Artiste, titre ou lien URL…",
+                            fontSize = 13.5.sp,
+                            color = NocturneFaint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = TextStyle(color = NocturneText, fontSize = 13.5.sp),
+                        cursorBrush = SolidColor(NocturneAccent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                focusManager.clearFocus()
+                                onSearch()
+                            }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Effacer",
+                        tint = NocturneMuted,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable { onQueryChange("") }
+                    )
+                }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+
+            Button(
+                onClick = {
+                    focusManager.clearFocus()
+                    onSearch()
+                },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = NocturneButtonGreen,
+                    contentColor = Color.White
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                modifier = Modifier.height(42.dp)
+            ) {
+                Text("Chercher", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
         }
 
-        val collection = exploreState.resolvedCollection
+        Spacer(modifier = Modifier.height(14.dp))
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(bottom = 148.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (collection != null) {
+            if (isSearching) {
                 item {
-                    CollectionHeaderCard(
-                        collection = collection,
-                        onDownloadAll = { onDownloadAll(collection) }
-                    )
-                }
-                items(collection.tracks, key = { it.id }) { track ->
-                    ResolvedTrackRow(
-                        track = track,
-                        isDownloaded = track.contentKey in downloadedKeys,
-                        isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
-                        onPreviewToggle = { onPreviewToggle(track) },
-                        onDownload = { onDownloadSingle(track) }
-                    )
-                }
-            } else if (exploreState.searchResults.isNotEmpty()) {
-                items(exploreState.searchResults, key = { it.id }) { track ->
-                    ResolvedTrackRow(
-                        track = track,
-                        isDownloaded = track.contentKey in downloadedKeys,
-                        isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
-                        onPreviewToggle = { onPreviewToggle(track) },
-                        onDownload = { onDownloadSingle(track) }
-                    )
-                }
-            } else {
-                item {
-                    Surface(
-                        color = SurfaceElevated,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(32.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
-                            Text(
-                                text = "Sources prises en charge",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                text = "• Spotify : titres, albums, playlists et artistes (sans compte ni clé API)\n" +
-                                    "• Deezer : titres, albums, playlists, artistes + écoute 30s\n" +
-                                    "• YouTube & YouTube Music : vidéos et playlists\n" +
-                                    "• SoundCloud : pistes directes\n" +
-                                    "• Astuce : utilisez aussi « Partager → Loadtify » depuis vos applications !",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = TextSecondary
-                            )
+                        CircularProgressIndicator(color = NocturneAccent, strokeWidth = 2.5.dp)
+                    }
+                }
+            }
+
+            if (resolvedCollection != null) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(NocturneSurface)
+                            .border(1.dp, NocturneAccent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CoverArtwork(coverUrl = resolvedCollection.coverUrl, size = 56.dp, cornerRadius = 10.dp)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = resolvedCollection.kind.uppercase(),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NocturneAccent,
+                                    letterSpacing = 0.8.sp
+                                )
+                                Text(
+                                    text = resolvedCollection.title,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NocturneText,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${resolvedCollection.subtitle} · ${resolvedCollection.tracks.size} titres",
+                                    fontSize = 12.sp,
+                                    color = NocturneMuted
+                                )
+                            }
+                            IconButton(onClick = onDismissCollection) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = NocturneMuted)
+                            }
+                        }
+
+                        Button(
+                            onClick = { onDownloadAllCollection(resolvedCollection) },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = NocturneButtonGreen,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Tout télécharger (${resolvedCollection.tracks.size} titres)")
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CollectionHeaderCard(
-    collection: ResolvedCollection,
-    onDownloadAll: () -> Unit
-) {
-    Surface(
-        color = SurfaceElevated,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CoverArtwork(coverUrl = collection.coverUrl, size = 84.dp, cornerRadius = 14.dp)
-                Spacer(Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FormatPill(collection.source)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = collection.kind.uppercase(),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
-                        )
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = collection.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = buildString {
-                            append(collection.subtitle)
-                            if (collection.releaseYear.isNotBlank()) {
-                                append(" • ${collection.releaseYear}")
-                            }
-                            append(" • ${collection.tracks.size} titre(s)")
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextSecondary
+                items(resolvedCollection.tracks, key = { "${it.source}_${it.id}" }) { track ->
+                    ResolvedTrackRow(
+                        track = track,
+                        isDownloaded = downloadedKeys.contains(track.contentKey),
+                        isPreviewPlaying = previewPlayingId == track.id,
+                        onPreviewToggle = { onTogglePreview(track) },
+                        onDownload = { onDownloadSingle(track) }
                     )
                 }
-            }
-            if (collection.tracks.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = onDownloadAll,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = if (collection.tracks.size == 1) {
-                            "Télécharger ce titre"
-                        } else {
-                            "Tout télécharger (${collection.tracks.size} titres)"
-                        },
-                        fontWeight = FontWeight.SemiBold
+            } else if (results.isEmpty() && !isSearching) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Recherches rapides",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NocturneText
+                        )
+                        val suggestions = listOf(
+                            "Damso",
+                            "Burna Boy",
+                            "The Weeknd",
+                            "Aya Nakamura",
+                            "Gazo",
+                            "Rema",
+                            "Ninho",
+                            "Daft Punk"
+                        )
+                        suggestions.chunked(2).forEach { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                pair.forEach { artist ->
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(NocturneSurface)
+                                            .border(1.dp, NocturneLine2, RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                onQueryChange(artist)
+                                                onSearch()
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                                    ) {
+                                        Text(
+                                            text = artist,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.5.sp,
+                                            color = NocturneText2
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(results, key = { "${it.source}_${it.id}" }) { track ->
+                    ResolvedTrackRow(
+                        track = track,
+                        isDownloaded = downloadedKeys.contains(track.contentKey),
+                        isPreviewPlaying = previewPlayingId == track.id,
+                        onPreviewToggle = { onTogglePreview(track) },
+                        onDownload = { onDownloadSingle(track) }
                     )
                 }
             }

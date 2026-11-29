@@ -32,25 +32,16 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 
-data class ExploreUiState(
-    val queryInput: String = "",
-    val isLoading: Boolean = false,
-    val errorMessage: String? = null,
-    val resolvedCollection: ResolvedCollection? = null,
-    val searchResults: List<ResolvedTrack> = emptyList(),
-    val trendingTracks: List<ResolvedTrack> = emptyList(),
-    val isTrendingLoading: Boolean = false
-)
-
 data class UpdateUiState(
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
-    val downloadProgress: Float = 0f,
+    val downloadProgress: Float = 0f, // 0..100
     val availableRelease: AppReleaseInfo? = null,
     val statusMessage: String? = null,
     val signatureSha256: String = ""
@@ -62,9 +53,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = container.database.libraryDao()
     private val settingsStore = container.settingsStore
     val downloadEngine = container.downloadEngine
-    val playerController = container.playerController
+    val player = container.playerController
 
     val allTracks: StateFlow<List<TrackEntity>> = dao.observeAllTracks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentTracks: StateFlow<List<TrackEntity>> = allTracks
+        .map { it.take(12) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val likedTracks: StateFlow<List<TrackEntity>> = dao.observeLikedTracks()
@@ -79,12 +74,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val userSettings: StateFlow<UserSettings> = settingsStore.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
 
-    val playerState = playerController.state
-    val ytDlpVersion = downloadEngine.ytDlpVersion
+    val ytDlpVersion: StateFlow<String> = downloadEngine.ytDlpVersion
 
-    private val _exploreState = MutableStateFlow(ExploreUiState())
-    val exploreState: StateFlow<ExploreUiState> = _exploreState
+    // Home Link / Paste State
+    private val _linkInput = MutableStateFlow("")
+    val linkInput: StateFlow<String> = _linkInput
 
+    private val _isResolvingLink = MutableStateFlow(false)
+    val isResolvingLink: StateFlow<Boolean> = _isResolvingLink
+
+    private val _homeResolvedCollection = MutableStateFlow<ResolvedCollection?>(null)
+    val homeResolvedCollection: StateFlow<ResolvedCollection?> = _homeResolvedCollection
+
+    private val _linkError = MutableStateFlow<String?>(null)
+    val linkError: StateFlow<String?> = _linkError
+
+    // Search State
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery
+
+    private val _isSearching = MutableStateFlow(false)
+    val isSearching: StateFlow<Boolean> = _isSearching
+
+    private val _searchResults = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    val searchResults: StateFlow<List<ResolvedTrack>> = _searchResults
+
+    private val _resolvedCollection = MutableStateFlow<ResolvedCollection?>(null)
+    val resolvedCollection: StateFlow<ResolvedCollection?> = _resolvedCollection
+
+    // Trending / Charts State
+    private val _selectedChartGenre = MutableStateFlow("all")
+    val selectedChartGenre: StateFlow<String> = _selectedChartGenre
+
+    private val _trendingTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    val trendingTracks: StateFlow<List<ResolvedTrack>> = _trendingTracks
+
+    private val _isLoadingTrending = MutableStateFlow(false)
+    val isLoadingTrending: StateFlow<Boolean> = _isLoadingTrending
+
+    // App Update State
     private val _updateState = MutableStateFlow(
         UpdateUiState(signatureSha256 = AppUpdater.installedSignatureSha256(application))
     )
@@ -99,10 +127,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             allTracks.collect { tracks ->
-                playerController.syncTrackMetadata(tracks)
+                player.syncTrackMetadata(tracks)
             }
         }
-        loadTrending()
+        loadTrending("all")
         viewModelScope.launch {
             val s = settingsStore.settingsFlow.first()
             if (s.autoCheckUpdates) {
@@ -111,46 +139,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadTrending() {
+    fun loadTrending(genre: String = _selectedChartGenre.value) {
+        _selectedChartGenre.value = genre
         viewModelScope.launch {
-            _exploreState.update { it.copy(isTrendingLoading = true) }
-            runCatching { DeezerApi.fetchTrendingTracks(25) }
-                .onSuccess { list ->
-                    _exploreState.update {
-                        it.copy(trendingTracks = list, isTrendingLoading = false)
-                    }
+            _isLoadingTrending.value = true
+            val call = runCatching {
+                when (genre) {
+                    "hiphop" -> DeezerApi.searchTracks("rap français hip hop", 25)
+                    "afro" -> DeezerApi.searchTracks("afrobeats burna boy rema", 25)
+                    "pop" -> DeezerApi.searchTracks("pop hits global", 25)
+                    else -> DeezerApi.fetchTrendingTracks(25)
                 }
-                .onFailure {
-                    _exploreState.update { it.copy(isTrendingLoading = false) }
-                }
+            }
+            call.onSuccess { list ->
+                _trendingTracks.value = list
+                _isLoadingTrending.value = false
+            }.onFailure {
+                _isLoadingTrending.value = false
+            }
         }
     }
 
-    fun updateQueryInput(value: String) {
-        _exploreState.update { it.copy(queryInput = value, errorMessage = null) }
+    fun onLinkInputChange(value: String) {
+        _linkInput.value = value
+        _linkError.value = null
     }
 
-    fun handleIncomingSharedText(sharedText: String) {
+    fun dismissHomeResolved() {
+        _homeResolvedCollection.value = null
+    }
+
+    fun onSearchQueryChange(value: String) {
+        _searchQuery.value = value
+    }
+
+    fun dismissResolvedCollection() {
+        _resolvedCollection.value = null
+    }
+
+    fun handleSharedText(sharedText: String) {
         val trimmed = sharedText.trim()
         if (trimmed.isBlank()) return
-        _exploreState.update { it.copy(queryInput = trimmed) }
-        _navigationRequest.tryEmit("search")
-        submitQueryOrLink(trimmed)
+        if (LinkResolver.looksLikeSupportedLink(trimmed)) {
+            _linkInput.value = trimmed
+            _navigationRequest.tryEmit("home")
+            resolveHomeLink(trimmed)
+        } else {
+            _navigationRequest.tryEmit("search")
+            executeSearch(trimmed)
+        }
     }
 
-    fun submitQueryOrLink(rawInput: String = _exploreState.value.queryInput) {
+    fun resolveHomeLink(rawInput: String = _linkInput.value) {
         val input = rawInput.trim()
         if (input.isBlank()) return
-
-        _exploreState.update {
-            it.copy(
-                queryInput = input,
-                isLoading = true,
-                errorMessage = null,
-                resolvedCollection = null
-            )
-        }
-        _navigationRequest.tryEmit("search")
+        _linkInput.value = input
+        _isResolvingLink.value = true
+        _linkError.value = null
+        _homeResolvedCollection.value = null
 
         viewModelScope.launch {
             if (LinkResolver.looksLikeSupportedLink(input)) {
@@ -160,49 +206,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cacheDir = downloadEngine.ytdlpCacheDir,
                         ensureYtDlpReady = downloadEngine::ensureInitialized
                     )
+                }.onSuccess { col ->
+                    _isResolvingLink.value = false
+                    _homeResolvedCollection.value = col
+                }.onFailure { e ->
+                    _isResolvingLink.value = false
+                    _linkError.value = e.message ?: "Impossible d'analyser ce lien"
                 }
-                    .onSuccess { collection ->
-                        _exploreState.update {
-                            it.copy(
-                                isLoading = false,
-                                resolvedCollection = collection,
-                                searchResults = emptyList()
-                            )
-                        }
-                    }
-                    .onFailure { e ->
-                        _exploreState.update {
-                            it.copy(
-                                isLoading = false,
-                                errorMessage = e.message ?: "Impossible de résoudre ce lien"
-                            )
-                        }
-                    }
+            } else {
+                _isResolvingLink.value = false
+                _navigationRequest.tryEmit("search")
+                executeSearch(input)
+            }
+        }
+    }
+
+    fun executeSearch(rawQuery: String = _searchQuery.value) {
+        val input = rawQuery.trim()
+        if (input.isBlank()) return
+        _searchQuery.value = input
+        _isSearching.value = true
+        _resolvedCollection.value = null
+
+        viewModelScope.launch {
+            if (LinkResolver.looksLikeSupportedLink(input)) {
+                runCatching {
+                    LinkResolver.resolveLink(
+                        rawInput = input,
+                        cacheDir = downloadEngine.ytdlpCacheDir,
+                        ensureYtDlpReady = downloadEngine::ensureInitialized
+                    )
+                }.onSuccess { col ->
+                    _isSearching.value = false
+                    _resolvedCollection.value = col
+                    _searchResults.value = emptyList()
+                }.onFailure { e ->
+                    _isSearching.value = false
+                    _snackbarEvents.emit(e.message ?: "Impossible d'analyser ce lien")
+                }
             } else {
                 runCatching { DeezerApi.searchTracks(input, 30) }
-                    .onSuccess { tracks ->
-                        _exploreState.update {
-                            it.copy(
-                                isLoading = false,
-                                resolvedCollection = null,
-                                searchResults = tracks,
-                                errorMessage = if (tracks.isEmpty()) "Aucun résultat pour « $input »" else null
-                            )
+                    .onSuccess { list ->
+                        _isSearching.value = false
+                        _searchResults.value = list
+                        if (list.isEmpty()) {
+                            _snackbarEvents.emit("Aucun résultat pour « $input »")
                         }
                     }
                     .onFailure { e ->
-                        _exploreState.update {
-                            it.copy(
-                                isLoading = false,
-                                errorMessage = e.message ?: "Erreur lors de la recherche"
-                            )
-                        }
+                        _isSearching.value = false
+                        _snackbarEvents.emit("Erreur recherche : ${e.message}")
                     }
             }
         }
     }
 
-    fun downloadSingle(track: ResolvedTrack) {
+    fun enqueueDownload(track: ResolvedTrack) {
         viewModelScope.launch {
             val existing = dao.findExistingTrack(track.title, track.artist)
             if (existing != null && File(existing.filePath).exists()) {
@@ -210,27 +269,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             downloadEngine.enqueueTrack(track)
-            _snackbarEvents.emit("Ajouté aux téléchargements : ${track.title}")
+            _snackbarEvents.emit("Ajouté à la file : ${track.title}")
         }
     }
 
-    fun downloadAll(collection: ResolvedCollection) {
+    fun enqueueCollection(collection: ResolvedCollection) {
         viewModelScope.launch {
             val queued = downloadEngine.enqueueCollection(collection.tracks)
             if (queued == 0) {
                 _snackbarEvents.emit("Tous les titres sont déjà dans la bibliothèque")
             } else {
-                _snackbarEvents.emit("$queued titre(s) ajouté(s) à la file de téléchargement")
-                _navigationRequest.tryEmit("queue")
+                _snackbarEvents.emit("$queued titre(s) ajouté(s) à la file")
             }
         }
     }
 
-    fun cancelDownload(taskId: String) = downloadEngine.cancelTask(taskId)
-    fun retryDownload(taskId: String) = downloadEngine.retryTask(taskId)
-    fun retryAllFailedDownloads() = downloadEngine.retryAllFailed()
+    fun retryTask(task: DownloadTaskEntity) {
+        downloadEngine.retryTask(task.taskId)
+    }
 
-    fun clearFinishedDownloads() {
+    fun retryAllFailedTasks() {
+        downloadEngine.retryAllFailed()
+    }
+
+    fun removeTask(task: DownloadTaskEntity) {
+        if (task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.QUEUED) {
+            downloadEngine.cancelTask(task.taskId)
+        }
+        viewModelScope.launch {
+            dao.deleteTask(task.taskId)
+        }
+    }
+
+    fun clearCompletedTasks() {
         viewModelScope.launch {
             dao.clearFinishedTasks()
         }
@@ -275,27 +346,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun shareTrackFile(track: TrackEntity) {
-        val ctx = getApplication<Application>()
-        val file = File(track.filePath)
-        if (!file.exists()) {
-            _snackbarEvents.tryEmit("Fichier introuvable sur l'appareil")
-            return
-        }
-        runCatching {
-            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "audio/*"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(
-                Intent.createChooser(intent, "Partager ${track.title}")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }
-    }
-
     fun createPlaylist(name: String, initialTrackId: String? = null) {
         val clean = name.trim()
         if (clean.isBlank()) return
@@ -315,12 +365,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
-        viewModelScope.launch {
-            dao.removeTrackFromPlaylist(playlistId, trackId)
-        }
-    }
-
     fun deletePlaylist(playlistId: Long) {
         viewModelScope.launch {
             dao.clearPlaylistRefs(playlistId)
@@ -329,7 +373,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Settings & Updates ---
+    // --- Settings & Engine ---
     fun setAudioFormat(format: AudioFormat) {
         viewModelScope.launch { settingsStore.setAudioFormat(format) }
     }
@@ -348,7 +392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateYtDlpEngine() {
         viewModelScope.launch {
-            _snackbarEvents.emit("Mise à jour du moteur d'extraction yt-dlp…")
+            _snackbarEvents.emit("Vérification du moteur yt-dlp…")
             downloadEngine.updateExtractorEngine()
                 .onSuccess { msg -> _snackbarEvents.emit(msg) }
                 .onFailure { e -> _snackbarEvents.emit("Erreur moteur : ${e.message}") }
@@ -438,11 +482,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
-
-    val activeDownloadCount: Int
-        get() = downloadTasks.value.count {
-            it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING
-        }
 
     companion object {
         val Factory: ViewModelProvider.Factory = viewModelFactory {

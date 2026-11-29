@@ -250,4 +250,20 @@ class PlayerController(
             else -> Player.REPEAT_MODE_OFF
         }
     }
+
+    fun dismissPlayer() {
+        val mc = controller
+        mc?.stop()
+        mc?.clearMediaItems()
+        _state.update {
+            it.copy(
+                currentTrack = null,
+                previewTrack = null,
+                queue = emptyList(),
+                isPlaying = false,
+                positionMs = 0L,
+                durationMs = 0L
+            )
+        }
+    }
 }

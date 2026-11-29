@@ -2,17 +2,25 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Outer emerald ring -->
-    <path
-        android:fillColor="#1AD05C"
-        android:pathData="M54,24C37.43,24 24,37.43 24,54s13.43,30 30,30 30,-13.43 30,-30S70.57,24 54,24zM54,78c-13.25,0 -24,-10.75 -24,-24s10.75,-24 24,-24 24,10.75 24,24S67.25,78 54,78z" />
-    <!-- Bold download arrow + sound wave accent -->
-    <path
-        android:fillColor="#1AD05C"
-        android:pathData="M50,36h8v18h8L54,67 42,54h8V36z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M41,70h26v4H41z" />
+    android:viewportWidth="67.73333"
+    android:viewportHeight="67.73333">
+    <!-- Authentic Downtify green circle + curved download mark scaled inside Android adaptive safe zone -->
+    <group
+        android:pivotX="33.866665"
+        android:pivotY="33.866665"
+        android:scaleX="0.82"
+        android:scaleY="0.82">
+        <path
+            android:fillColor="#1AD35D"
+            android:pathData="M33.867,12.222A21.645,21.645 0 1,1 33.867,55.512A21.645,21.645 0 1,1 33.867,12.222Z" />
+        <group
+            android:scaleX="0.052"
+            android:scaleY="0.052"
+            android:translateX="20.55"
+            android:translateY="20.55">
+            <path
+                android:fillColor="#040000"
+                android:pathData="M480.6,111.5H406.5V35.6c0,-10.7 -8.3,-19.6 -19,-20.4 -104,-7.5 -200.4,-3.7 -263,0.8 -10.7,0.8 -19,9.8 -19,20.5v74.9H31.4c-10.9,0 -20.9,8.8 -20.6,22 40.6,166 230.9,361.7 230.9,361.7 9.8,10.8 25.6,4 28.6,0 0,0 177.1,-165.8 230.3,-359.4 1.6,-5.8 -0.5,-24.3 -20,-24.2z" />
+        </group>
+    </group>
 </vector>

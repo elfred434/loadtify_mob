@@ -49,7 +49,7 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -135,12 +135,13 @@ jobs:
             dist/*.apk
             dist/SHA256SUMS.txt
           body: |
-            ## Loadtify v${{ steps.meta.outputs.version_name }}
+            ## Loadtify v${{ steps.meta.outputs.version_name }} — Design Nocturne Downtify 3.0
 
+            - **Interface 1:1 Downtify Nocturne 3.0** : Palette carbone `#0B0C0E` / `#141518`, icône officielle Downtify, barre supérieure globale, navigation 5 onglets (`Accueil`, `Recherche`, `Bibliothèque`, `File`, `Plus`), MiniPlayer flottant vitré, lecteur plein écran à halo chromatique dynamique + bouton blanc `#ECEDEF` + dock Paroles / Karaoké / À suivre / Détails / Partager.
             - **Recommandé (98% des téléphones récents)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-arm64-v8a.apk`
             - **Universel (toutes architectures)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-universal.apk`
             - **Package ID** : `com.elfred434.loadtify`
-            - **Mise à jour sans conflit** : Signé avec le certificat persistant Loadtify Release (`SHA-256: B0:7A:9D:D0:C1:B1:32:DA:65:61:70:A5:FE:62:E4:5B:29:9D:C7:EB:67:BD:B4:73:2D:2D:CF:EA:BB:D6:61:04`). Installez directement par-dessus votre version actuelle ou depuis **Paramètres → Mises à jour** dans l'application.
+            - **Mise à jour sans conflit** : Signé avec le certificat persistant Loadtify Release (`SHA-256: B0:7A:9D:D0:C1:B1:32:DA:65:61:70:A5:FE:62:E4:5B:29:9D:C7:EB:67:BD:B4:73:2D:2D:CF:EA:BB:D6:61:04`). Installez directement par-dessus votre version actuelle ou depuis **Plus → Mises à jour** dans l'application.
 
             [build:${{ steps.meta.outputs.version_code }}]
 
