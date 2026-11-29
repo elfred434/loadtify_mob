@@ -193,7 +193,7 @@ fun QueueScreen(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(bottom = 148.dp),
+                contentPadding = PaddingValues(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(visibleTasks, key = { it.taskId }) { task ->

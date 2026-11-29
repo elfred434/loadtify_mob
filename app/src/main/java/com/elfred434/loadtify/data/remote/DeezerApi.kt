@@ -1,5 +1,7 @@
 package com.elfred434.loadtify.data.remote
 
+import com.elfred434.loadtify.model.ResolvedAlbumCard
+import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
 import kotlinx.coroutines.Dispatchers
@@ -15,8 +17,8 @@ import okhttp3.Request
 import java.net.URLEncoder
 
 /**
- * Keyless Deezer API client for instant track search, trending charts,
- * 30s audio previews and Deezer track/album/playlist/artist link resolution.
+ * Keyless Deezer API client for instant track/album/artist search, trending charts,
+ * similar tracks (`radio`), 30s audio previews and Deezer link resolution.
  */
 object DeezerApi {
 
@@ -34,7 +36,7 @@ object DeezerApi {
         return DEEZER_URL_REGEX.containsMatchIn(t) || DEEZER_SHORT_REGEX.containsMatchIn(t)
     }
 
-    suspend fun fetchTrendingTracks(limit: Int = 25): List<ResolvedTrack> =
+    suspend fun fetchTrendingTracks(limit: Int = 30): List<ResolvedTrack> =
         withContext(Dispatchers.IO) {
             val root = getJson("https://api.deezer.com/chart/0/tracks?limit=$limit")
             val data = root["data"] as? JsonArray ?: return@withContext emptyList()
@@ -47,6 +49,79 @@ object DeezerApi {
             val root = getJson("https://api.deezer.com/search/track?q=$encoded&limit=$limit")
             val data = root["data"] as? JsonArray ?: return@withContext emptyList()
             data.mapNotNull { (it as? JsonObject)?.let(::parseTrackRow) }
+        }
+
+    suspend fun searchAlbums(query: String, limit: Int = 12): List<ResolvedAlbumCard> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+                val root = getJson("https://api.deezer.com/search/album?q=$encoded&limit=$limit")
+                val data = root["data"] as? JsonArray ?: return@withContext emptyList()
+                data.mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val id = obj.str("id")
+                    val title = obj.str("title")
+                    if (id.isBlank() || title.isBlank()) return@mapNotNull null
+                    val artist = (obj["artist"] as? JsonObject)?.str("name").orEmpty()
+                    val cover = obj.str("cover_xl").ifBlank { obj.str("cover_big") }.ifBlank { obj.str("cover_medium") }
+                    val recordType = obj.str("record_type").ifBlank { "album" }
+                    ResolvedAlbumCard(
+                        id = "deezer:album:$id",
+                        title = title,
+                        artist = artist,
+                        coverUrl = cover,
+                        recordType = recordType,
+                        sourceUrl = "https://www.deezer.com/album/$id"
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+
+    suspend fun searchArtists(query: String, limit: Int = 8): List<ResolvedArtistCard> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val encoded = URLEncoder.encode(query.trim(), "UTF-8")
+                val root = getJson("https://api.deezer.com/search/artist?q=$encoded&limit=$limit")
+                val data = root["data"] as? JsonArray ?: return@withContext emptyList()
+                data.mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val id = obj.str("id")
+                    val name = obj.str("name")
+                    if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                    val pic = obj.str("picture_xl").ifBlank { obj.str("picture_big") }.ifBlank { obj.str("picture_medium") }
+                    ResolvedArtistCard(
+                        id = "deezer:artist:$id",
+                        name = name,
+                        pictureUrl = pic,
+                        sourceUrl = "https://www.deezer.com/artist/$id"
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+
+    /**
+     * Port of Downtify's `Similar` feature: finds artist radio + related tracks via Deezer.
+     */
+    suspend fun findSimilarTracks(artist: String, title: String, limit: Int = 25): List<ResolvedTrack> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val primaryArtist = artist.split(",", "&").firstOrNull()?.trim().orEmpty()
+                val q = URLEncoder.encode("$primaryArtist $title".trim(), "UTF-8")
+                val search = getJson("https://api.deezer.com/search/track?q=$q&limit=5")
+                val firstObj = (search["data"] as? JsonArray)?.firstOrNull() as? JsonObject
+                val artistId = (firstObj?.get("artist") as? JsonObject)?.str("id").orEmpty()
+                if (artistId.isNotBlank()) {
+                    val radio = getJson("https://api.deezer.com/artist/$artistId/radio?limit=$limit")
+                    val radioData = radio["data"] as? JsonArray
+                    if (radioData != null && radioData.isNotEmpty()) {
+                        return@withContext radioData
+                            .mapNotNull { (it as? JsonObject)?.let(::parseTrackRow) }
+                            .filterNot { it.title.equals(title, ignoreCase = true) }
+                    }
+                }
+                searchTracks(primaryArtist.ifBlank { title }, limit)
+                    .filterNot { it.title.equals(title, ignoreCase = true) }
+            }.getOrDefault(emptyList())
         }
 
     suspend fun resolveUrl(rawUrl: String): ResolvedCollection = withContext(Dispatchers.IO) {
@@ -71,6 +146,7 @@ object DeezerApi {
                     subtitle = track.artist,
                     coverUrl = track.coverUrl,
                     source = "Deezer",
+                    sourceUrl = "https://www.deezer.com/track/$id",
                     releaseYear = track.releaseYear,
                     tracks = listOf(track)
                 )
@@ -101,6 +177,7 @@ object DeezerApi {
                     subtitle = albumArtist,
                     coverUrl = cover,
                     source = "Deezer",
+                    sourceUrl = "https://www.deezer.com/album/$id",
                     releaseYear = year,
                     tracks = tracks
                 )
@@ -111,17 +188,26 @@ object DeezerApi {
                 val title = obj.str("title").ifBlank { "Playlist Deezer" }
                 val cover = obj.str("picture_xl").ifBlank { obj.str("picture_big") }
                 val creator = (obj["creator"] as? JsonObject)?.str("name").orEmpty()
-                val data = (obj["tracks"] as? JsonObject)?.get("data") as? JsonArray
+
+                // Fetch full tracklist (up to 400 tracks) so every song has its own album.cover_xl
+                val tracksResp = runCatching {
+                    getJson("https://api.deezer.com/playlist/$id/tracks?limit=400")
+                }.getOrNull()
+                val data = (tracksResp?.get("data") as? JsonArray)
+                    ?: ((obj["tracks"] as? JsonObject)?.get("data") as? JsonArray)
                     ?: JsonArray(emptyList())
+
+                // CRITICAL: NEVER pass playlist `cover` as fallbackCover to individual tracks!
                 val tracks = data.mapNotNull { item ->
-                    (item as? JsonObject)?.let { parseTrackRow(it, fallbackCover = cover) }
+                    (item as? JsonObject)?.let { parseTrackRow(it, fallbackCover = "") }
                 }
                 ResolvedCollection(
                     kind = "playlist",
                     title = title,
-                    subtitle = creator.ifBlank { "${tracks.size} titres" },
+                    subtitle = creator.ifBlank { "Deezer" },
                     coverUrl = cover,
                     source = "Deezer",
+                    sourceUrl = "https://www.deezer.com/playlist/$id",
                     tracks = tracks
                 )
             }
@@ -130,18 +216,39 @@ object DeezerApi {
                 val info = getJson("https://api.deezer.com/artist/$id")
                 val name = info.str("name").ifBlank { "Artiste Deezer" }
                 val cover = info.str("picture_xl").ifBlank { info.str("picture_big") }
-                val top = getJson("https://api.deezer.com/artist/$id/top?limit=25")
+                val top = getJson("https://api.deezer.com/artist/$id/top?limit=30")
                 val data = top["data"] as? JsonArray ?: JsonArray(emptyList())
                 val tracks = data.mapNotNull { item ->
-                    (item as? JsonObject)?.let { parseTrackRow(it, fallbackCover = cover) }
+                    (item as? JsonObject)?.let { parseTrackRow(it, fallbackCover = "") }
                 }
+                val albumsResp = runCatching {
+                    getJson("https://api.deezer.com/artist/$id/albums?limit=16")
+                }.getOrNull()
+                val albums = ((albumsResp?.get("data") as? JsonArray) ?: JsonArray(emptyList()))
+                    .mapNotNull { el ->
+                        val a = el as? JsonObject ?: return@mapNotNull null
+                        val aid = a.str("id")
+                        val atitle = a.str("title")
+                        if (aid.isBlank() || atitle.isBlank()) return@mapNotNull null
+                        ResolvedAlbumCard(
+                            id = "deezer:album:$aid",
+                            title = atitle,
+                            artist = name,
+                            coverUrl = a.str("cover_xl").ifBlank { a.str("cover_big") },
+                            recordType = a.str("record_type").ifBlank { "album" },
+                            sourceUrl = "https://www.deezer.com/album/$aid"
+                        )
+                    }
+
                 ResolvedCollection(
                     kind = "artist",
                     title = name,
-                    subtitle = "Top titres",
+                    subtitle = "Titres populaires",
                     coverUrl = cover,
                     source = "Deezer",
-                    tracks = tracks
+                    sourceUrl = "https://www.deezer.com/artist/$id",
+                    tracks = tracks,
+                    albums = albums
                 )
             }
 
@@ -190,7 +297,7 @@ object DeezerApi {
             title = title,
             artist = artists.joinToString(", "),
             artists = artists,
-            album = albumTitle.ifBlank { title },
+            album = albumTitle,
             albumArtist = fallbackAlbumArtist.ifBlank { primaryArtist },
             durationSec = dur,
             trackNumber = trackNum,

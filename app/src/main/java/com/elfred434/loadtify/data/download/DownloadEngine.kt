@@ -14,7 +14,9 @@ import com.elfred434.loadtify.data.local.DownloadTaskEntity
 import com.elfred434.loadtify.data.local.SettingsStore
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.HttpClients
+import com.elfred434.loadtify.data.remote.ItunesCoverClient
 import com.elfred434.loadtify.data.remote.LrcLibClient
+import com.elfred434.loadtify.data.remote.SpotifyResolver
 import com.elfred434.loadtify.model.AudioFormat
 import com.elfred434.loadtify.model.ResolvedTrack
 import com.yausername.ffmpeg.FFmpeg
@@ -70,6 +72,7 @@ class DownloadEngine(
     init {
         scope.launch {
             dao.resetInterruptedDownloads()
+            runCatching { repairAnyPlaylistCoversInLibrary() }
             runCatching { ensureInitialized() }
             processQueue()
             // Background auto-update check every 24h so YouTube changes never break extraction
@@ -155,13 +158,15 @@ class DownloadEngine(
     suspend fun enqueueTrack(track: ResolvedTrack): String {
         val settings = settingsStore.settingsFlow.first()
         val taskId = UUID.randomUUID().toString()
+        val cleanCover = if (SpotifyResolver.isPlaylistOrMosaicCoverUrl(track.coverUrl)) "" else track.coverUrl
         val entity = DownloadTaskEntity(
             taskId = taskId,
             title = track.title,
             artist = track.artist,
-            album = track.album.ifBlank { track.title },
+            // Keep blank if unknown so executeTask resolves the real album before tagging
+            album = track.album,
             albumArtist = track.albumArtist.ifBlank { track.artist },
-            coverUrl = track.coverUrl,
+            coverUrl = cleanCover,
             durationSec = track.durationSec,
             trackNumber = track.trackNumber,
             releaseYear = track.releaseYear,
@@ -176,23 +181,33 @@ class DownloadEngine(
         return taskId
     }
 
-    suspend fun enqueueCollection(tracks: List<ResolvedTrack>): Int {
+    suspend fun enqueueCollection(
+        tracks: List<ResolvedTrack>,
+        asAlbumName: String? = null,
+        asAlbumCoverUrl: String? = null
+    ): Int {
         val settings = settingsStore.settingsFlow.first()
         var count = 0
-        for (track in tracks) {
+        for ((index, track) in tracks.withIndex()) {
             val existing = dao.findExistingTrack(track.title, track.artist)
             if (existing != null && File(existing.filePath).exists()) continue
             val taskId = UUID.randomUUID().toString()
+            val isAsAlbum = !asAlbumName.isNullOrBlank()
+            val cleanCover = when {
+                isAsAlbum && !asAlbumCoverUrl.isNullOrBlank() -> asAlbumCoverUrl
+                SpotifyResolver.isPlaylistOrMosaicCoverUrl(track.coverUrl) -> ""
+                else -> track.coverUrl
+            }
             dao.upsertTask(
                 DownloadTaskEntity(
                     taskId = taskId,
                     title = track.title,
                     artist = track.artist,
-                    album = track.album.ifBlank { track.title },
-                    albumArtist = track.albumArtist.ifBlank { track.artist },
-                    coverUrl = track.coverUrl,
+                    album = if (isAsAlbum) asAlbumName!! else track.album,
+                    albumArtist = if (isAsAlbum) "Various Artists" else track.albumArtist.ifBlank { track.artist },
+                    coverUrl = cleanCover,
                     durationSec = track.durationSec,
-                    trackNumber = track.trackNumber,
+                    trackNumber = if (isAsAlbum) index + 1 else track.trackNumber,
                     releaseYear = track.releaseYear,
                     explicit = track.explicit,
                     source = track.source,
@@ -366,7 +381,17 @@ class DownloadEngine(
             dao.updateTaskProgress(
                 task.taskId,
                 DownloadStatus.DOWNLOADING,
-                88f,
+                86f,
+                "Résolution de la pochette officielle & de l'album…"
+            )
+
+            // Resolve the song's genuine individual cover art & album (never playlist art!)
+            val enrichedTask = enrichTaskArtworkAndRelease(task)
+
+            dao.updateTaskProgress(
+                task.taskId,
+                DownloadStatus.DOWNLOADING,
+                91f,
                 "Intégration de la pochette et des tags…"
             )
 
@@ -374,20 +399,26 @@ class DownloadEngine(
             val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
             val musicDir = File(appContext.filesDir, "music").apply { mkdirs() }
 
-            val coverFile = downloadCoverIfAvailable(task.coverUrl, File(coversDir, "$trackId.jpg"))
+            val targetCoverFile = File(coversDir, "$trackId.jpg")
+            val coverFile = downloadCoverIfAvailable(enrichedTask.coverUrl, targetCoverFile)
+                ?: if (enrichedTask.coverUrl != task.coverUrl && task.coverUrl.isNotBlank() &&
+                    !SpotifyResolver.isPlaylistOrMosaicCoverUrl(task.coverUrl)
+                ) {
+                    downloadCoverIfAvailable(task.coverUrl, targetCoverFile)
+                } else null
 
             val lyrics = if (settings.autoFetchLyrics) {
                 LrcLibClient.fetchLyrics(
-                    title = task.title,
-                    artist = task.artist,
-                    album = task.album,
-                    durationSec = task.durationSec
+                    title = enrichedTask.title,
+                    artist = enrichedTask.artist,
+                    album = enrichedTask.album,
+                    durationSec = enrichedTask.durationSec
                 )
             } else {
                 com.elfred434.loadtify.data.remote.LyricsPayload()
             }
 
-            val safeBaseName = sanitizeFileName("${task.artist} - ${task.title}")
+            val safeBaseName = sanitizeFileName("${enrichedTask.artist} - ${enrichedTask.title}")
             val finalFile = File(musicDir, "$safeBaseName (${trackId.takeLast(6)}).${format.extension}")
 
             remuxWithMetadataAndCover(
@@ -395,7 +426,7 @@ class DownloadEngine(
                 coverFile = coverFile,
                 outputAudio = finalFile,
                 format = format,
-                task = task,
+                task = enrichedTask,
                 lyricsText = lyrics.synced.ifBlank { lyrics.plain }
             )
 
@@ -405,35 +436,35 @@ class DownloadEngine(
             }
 
             val publicUri = if (settings.exportToPublicMusic) {
-                exportToPublicMusicFolder(finalFile, task, format)
+                exportToPublicMusicFolder(finalFile, enrichedTask, format)
             } else {
                 ""
             }
 
-            val actualDuration = if (task.durationSec > 0) {
-                task.durationSec
+            val actualDuration = if (enrichedTask.durationSec > 0) {
+                enrichedTask.durationSec
             } else {
                 probeDurationSec(finalFile)
             }
 
             val trackEntity = TrackEntity(
                 id = trackId,
-                title = task.title,
-                artist = task.artist,
-                album = task.album,
-                albumArtist = task.albumArtist,
+                title = enrichedTask.title,
+                artist = enrichedTask.artist,
+                album = enrichedTask.album.ifBlank { enrichedTask.title },
+                albumArtist = enrichedTask.albumArtist.ifBlank { enrichedTask.artist },
                 durationSec = actualDuration,
-                trackNumber = task.trackNumber,
-                releaseYear = task.releaseYear,
+                trackNumber = enrichedTask.trackNumber,
+                releaseYear = enrichedTask.releaseYear,
                 format = format.extension,
                 filePath = finalFile.absolutePath,
                 publicUri = publicUri,
                 coverPath = coverFile?.absolutePath.orEmpty(),
-                coverUrl = task.coverUrl,
-                explicit = task.explicit,
+                coverUrl = enrichedTask.coverUrl,
+                explicit = enrichedTask.explicit,
                 syncedLyrics = lyrics.synced,
                 plainLyrics = lyrics.plain,
-                sourceUrl = task.sourceUrl
+                sourceUrl = enrichedTask.sourceUrl
             )
 
             dao.upsertTrack(trackEntity)
@@ -782,6 +813,150 @@ class DownloadEngine(
             dest.absolutePath
         }
     }.getOrDefault("")
+
+    /**
+     * Port of Downtify's `spotify.enrich_track_from_spotify_if_sparse` + `cover_sources.py`:
+     * Resolves a song's genuine individual release cover (up to 1000x1000) and real album metadata
+     * so individual songs downloaded from playlists NEVER receive the playlist cover.
+     */
+    private suspend fun enrichTaskArtworkAndRelease(task: DownloadTaskEntity): DownloadTaskEntity {
+        val isIntentionalAlbumCompilation = task.albumArtist.equals("Various Artists", ignoreCase = true) &&
+            task.album.isNotBlank() && task.coverUrl.isNotBlank()
+        if (isIntentionalAlbumCompilation) return task
+
+        var current = task
+
+        // 1. If Spotify track and cover or album is missing/playlist-mosaic, enrich from Spotify track embed + OG
+        val isSpotify = current.source.equals("spotify", ignoreCase = true) ||
+            current.sourceUrl.contains("spotify.com/track/")
+        if (isSpotify && (
+                current.coverUrl.isBlank() ||
+                    SpotifyResolver.isPlaylistOrMosaicCoverUrl(current.coverUrl) ||
+                    current.album.isBlank()
+                )
+        ) {
+            val enriched = SpotifyResolver.enrichTrackIfSparse(
+                ResolvedTrack(
+                    id = "",
+                    source = "spotify",
+                    title = current.title,
+                    artist = current.artist,
+                    album = current.album,
+                    albumArtist = current.albumArtist,
+                    durationSec = current.durationSec,
+                    trackNumber = current.trackNumber,
+                    releaseYear = current.releaseYear,
+                    coverUrl = current.coverUrl,
+                    explicit = current.explicit,
+                    sourceUrl = current.sourceUrl
+                )
+            )
+            current = current.copy(
+                album = current.album.ifBlank { enriched.album },
+                albumArtist = if (current.albumArtist.isBlank() || current.albumArtist == current.artist) {
+                    enriched.albumArtist.ifBlank { current.albumArtist }
+                } else current.albumArtist,
+                trackNumber = if (current.trackNumber > 0) current.trackNumber else enriched.trackNumber,
+                releaseYear = current.releaseYear.ifBlank { enriched.releaseYear },
+                coverUrl = if (current.coverUrl.isBlank() ||
+                    SpotifyResolver.isPlaylistOrMosaicCoverUrl(current.coverUrl)
+                ) {
+                    enriched.coverUrl
+                } else {
+                    SpotifyResolver.upgradeCoverUrl(current.coverUrl)
+                }
+            )
+        }
+
+        // 2. Query iTunes Search (1000x1000 square release cover + genuine album metadata)
+        val isYoutubeThumb = current.coverUrl.contains("ytimg.com", ignoreCase = true)
+        val needsSquareReleaseCover = current.coverUrl.isBlank() ||
+            SpotifyResolver.isPlaylistOrMosaicCoverUrl(current.coverUrl) ||
+            isYoutubeThumb
+        val needsAlbumMeta = current.album.isBlank() || current.releaseYear.isBlank()
+
+        if (needsSquareReleaseCover || needsAlbumMeta || isSpotify) {
+            val itunesMatch = ItunesCoverClient.findTrackRelease(current.artist, current.title)
+            if (itunesMatch != null) {
+                current = current.copy(
+                    // Upgrade to 1000x1000 square release cover (with Spotify fallback in executeTask)
+                    coverUrl = itunesMatch.coverUrl.ifBlank { current.coverUrl },
+                    album = current.album.ifBlank { itunesMatch.albumName },
+                    albumArtist = if (current.albumArtist.isBlank() || current.albumArtist == current.artist) {
+                        itunesMatch.albumArtist.ifBlank { current.albumArtist }
+                    } else current.albumArtist,
+                    trackNumber = if (current.trackNumber > 0) current.trackNumber else itunesMatch.trackNumber,
+                    releaseYear = current.releaseYear.ifBlank { itunesMatch.releaseYear }
+                )
+            }
+        }
+
+        return current.copy(
+            album = current.album.ifBlank { current.title },
+            albumArtist = current.albumArtist.ifBlank { current.artist }
+        )
+    }
+
+    /**
+     * Automatically repairs any previously downloaded track that received a Spotify playlist
+     * cover (`ab67706f` / `mosaic.scdn.co`) in an earlier build, replacing its cover on disk
+     * with the song's genuine individual album cover!
+     */
+    private suspend fun repairAnyPlaylistCoversInLibrary() {
+        val all = dao.observeAllTracks().first()
+        for (track in all) {
+            val badCover = SpotifyResolver.isPlaylistOrMosaicCoverUrl(track.coverUrl) ||
+                (track.coverPath.isBlank() || !File(track.coverPath).exists())
+            if (badCover) {
+                runCatching { repairTrackCoverAndTags(track) }
+            }
+        }
+    }
+
+    suspend fun repairTrackCoverAndTags(track: TrackEntity): Result<TrackEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val dummyTask = DownloadTaskEntity(
+                    taskId = "repair_${track.id}",
+                    title = track.title,
+                    artist = track.artist,
+                    album = if (track.album == track.title) "" else track.album,
+                    albumArtist = track.albumArtist,
+                    coverUrl = "", // Force fresh genuine track cover lookup!
+                    durationSec = track.durationSec,
+                    trackNumber = track.trackNumber,
+                    releaseYear = track.releaseYear,
+                    explicit = track.explicit,
+                    source = if (track.sourceUrl.contains("spotify")) "spotify" else "",
+                    sourceUrl = track.sourceUrl,
+                    directMediaUrl = "",
+                    format = track.format
+                )
+                val enriched = enrichTaskArtworkAndRelease(dummyTask)
+                if (enriched.coverUrl.isBlank()) {
+                    throw IllegalStateException("Aucune pochette officielle trouvée pour « ${track.title} »")
+                }
+                val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
+                val newCoverFile = File(coversDir, "${track.id}_${System.currentTimeMillis() % 10000}.jpg")
+                val downloaded = downloadCoverIfAvailable(enriched.coverUrl, newCoverFile)
+                    ?: throw IllegalStateException("Échec du téléchargement de la nouvelle pochette")
+
+                if (track.coverPath.isNotBlank() && track.coverPath != downloaded.absolutePath) {
+                    runCatching { File(track.coverPath).delete() }
+                }
+
+                val updated = track.copy(
+                    album = enriched.album.ifBlank { track.album },
+                    albumArtist = enriched.albumArtist.ifBlank { track.albumArtist },
+                    releaseYear = enriched.releaseYear.ifBlank { track.releaseYear },
+                    trackNumber = if (enriched.trackNumber > 0) enriched.trackNumber else track.trackNumber,
+                    coverPath = downloaded.absolutePath,
+                    coverUrl = enriched.coverUrl
+                )
+                dao.upsertTrack(updated)
+                updated
+            }
+        }
 
     companion object {
         fun sanitizeFileName(raw: String): String =

@@ -1,6 +1,7 @@
 package com.elfred434.loadtify
 
 import com.elfred434.loadtify.data.download.DownloadEngine
+import com.elfred434.loadtify.data.remote.ItunesCoverClient
 import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.data.remote.SpotifyResolver
 import com.elfred434.loadtify.data.update.AppUpdater
@@ -31,6 +32,37 @@ class CoreLogicTest {
         val small = "https://i.scdn.co/image/ab67616d000048511234567890abcdef"
         val upgraded = SpotifyResolver.upgradeCoverUrl(small)
         assertEquals("https://i.scdn.co/image/ab67616d0000b2731234567890abcdef", upgraded)
+        assertFalse(SpotifyResolver.isPlaylistOrMosaicCoverUrl(upgraded))
+        assertTrue(
+            SpotifyResolver.isPlaylistOrMosaicCoverUrl(
+                "https://image-cdn-fa.spotifycdn.com/image/ab67706f00000001e348e0feea8739b7d101c3d2"
+            )
+        )
+        assertTrue(
+            SpotifyResolver.isPlaylistOrMosaicCoverUrl(
+                "https://mosaic.scdn.co/640/ab67616d00001e02111111"
+            )
+        )
+    }
+
+    @Test
+    fun matchesIndividualTrackReleaseAndRejectsUnrelatedCovers() {
+        assertTrue(
+            ItunesCoverClient.sameSong(
+                wantArtist = "The Weeknd",
+                wantTitle = "Blinding Lights",
+                gotArtist = "The Weeknd",
+                gotTitle = "Blinding Lights"
+            )
+        )
+        assertFalse(
+            ItunesCoverClient.sameSong(
+                wantArtist = "The Weeknd",
+                wantTitle = "Blinding Lights",
+                gotArtist = "Random Tribute Band",
+                gotTitle = "Blinding Lights (Karaoke)"
+            )
+        )
     }
 
     @Test

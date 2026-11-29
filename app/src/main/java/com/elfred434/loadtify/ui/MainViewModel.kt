@@ -1,8 +1,6 @@
 package com.elfred434.loadtify.ui
 
 import android.app.Application
-import android.content.Intent
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -24,15 +22,17 @@ import com.elfred434.loadtify.data.update.AppReleaseInfo
 import com.elfred434.loadtify.data.update.AppUpdater
 import com.elfred434.loadtify.data.update.UpdateCheckResult
 import com.elfred434.loadtify.model.AudioFormat
+import com.elfred434.loadtify.model.ResolvedAlbumCard
+import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -41,7 +41,7 @@ import java.io.File
 data class UpdateUiState(
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
-    val downloadProgress: Float = 0f, // 0..100
+    val downloadProgress: Float = 0f,
     val availableRelease: AppReleaseInfo? = null,
     val statusMessage: String? = null,
     val signatureSha256: String = ""
@@ -58,10 +58,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val allTracks: StateFlow<List<TrackEntity>> = dao.observeAllTracks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val recentTracks: StateFlow<List<TrackEntity>> = allTracks
-        .map { it.take(12) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val likedTracks: StateFlow<List<TrackEntity>> = dao.observeLikedTracks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -76,43 +72,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val ytDlpVersion: StateFlow<String> = downloadEngine.ytDlpVersion
 
-    // Home Link / Paste State
-    private val _linkInput = MutableStateFlow("")
-    val linkInput: StateFlow<String> = _linkInput
+    // --- LinkView (`LinkScreen`) State ---
+    private val _currentLinkUrl = MutableStateFlow("")
+    val currentLinkUrl: StateFlow<String> = _currentLinkUrl
 
     private val _isResolvingLink = MutableStateFlow(false)
     val isResolvingLink: StateFlow<Boolean> = _isResolvingLink
 
-    private val _homeResolvedCollection = MutableStateFlow<ResolvedCollection?>(null)
-    val homeResolvedCollection: StateFlow<ResolvedCollection?> = _homeResolvedCollection
+    private val _activeCollection = MutableStateFlow<ResolvedCollection?>(null)
+    val activeCollection: StateFlow<ResolvedCollection?> = _activeCollection
 
     private val _linkError = MutableStateFlow<String?>(null)
     val linkError: StateFlow<String?> = _linkError
 
-    // Search State
+    // --- Multi-Entity Search (`SearchScreen`) State ---
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery
 
     private val _isSearching = MutableStateFlow(false)
     val isSearching: StateFlow<Boolean> = _isSearching
 
-    private val _searchResults = MutableStateFlow<List<ResolvedTrack>>(emptyList())
-    val searchResults: StateFlow<List<ResolvedTrack>> = _searchResults
+    private val _searchError = MutableStateFlow<String?>(null)
+    val searchError: StateFlow<String?> = _searchError
 
-    private val _resolvedCollection = MutableStateFlow<ResolvedCollection?>(null)
-    val resolvedCollection: StateFlow<ResolvedCollection?> = _resolvedCollection
+    private val _searchTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    val searchTracks: StateFlow<List<ResolvedTrack>> = _searchTracks
 
-    // Trending / Charts State
-    private val _selectedChartGenre = MutableStateFlow("all")
-    val selectedChartGenre: StateFlow<String> = _selectedChartGenre
+    private val _searchAlbums = MutableStateFlow<List<ResolvedAlbumCard>>(emptyList())
+    val searchAlbums: StateFlow<List<ResolvedAlbumCard>> = _searchAlbums
 
-    private val _trendingTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
-    val trendingTracks: StateFlow<List<ResolvedTrack>> = _trendingTracks
+    private val _searchArtists = MutableStateFlow<List<ResolvedArtistCard>>(emptyList())
+    val searchArtists: StateFlow<List<ResolvedArtistCard>> = _searchArtists
 
-    private val _isLoadingTrending = MutableStateFlow(false)
-    val isLoadingTrending: StateFlow<Boolean> = _isLoadingTrending
+    private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+    val recentSearches: StateFlow<List<String>> = _recentSearches
 
-    // App Update State
+    // --- Charts State ---
+    private val _chartTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    val chartTracks: StateFlow<List<ResolvedTrack>> = _chartTracks
+
+    private val _isLoadingCharts = MutableStateFlow(false)
+    val isLoadingCharts: StateFlow<Boolean> = _isLoadingCharts
+
+    // --- Discover State ---
+    private val _discoverTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    val discoverTracks: StateFlow<List<ResolvedTrack>> = _discoverTracks
+
+    private val _discoverSeedLabel = MutableStateFlow("")
+    val discoverSeedLabel: StateFlow<String> = _discoverSeedLabel
+
+    private val _isLoadingDiscover = MutableStateFlow(false)
+    val isLoadingDiscover: StateFlow<Boolean> = _isLoadingDiscover
+
+    // --- Similar State ---
+    private val _similarSeedTitle = MutableStateFlow("")
+    val similarSeedTitle: StateFlow<String> = _similarSeedTitle
+
+    private val _similarSeedArtist = MutableStateFlow("")
+    val similarSeedArtist: StateFlow<String> = _similarSeedArtist
+
+    private val _similarSeedCoverUrl = MutableStateFlow("")
+    val similarSeedCoverUrl: StateFlow<String> = _similarSeedCoverUrl
+
+    private val _similarTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    val similarTracks: StateFlow<List<ResolvedTrack>> = _similarTracks
+
+    private val _isLoadingSimilar = MutableStateFlow(false)
+    val isLoadingSimilar: StateFlow<Boolean> = _isLoadingSimilar
+
+    // --- In-App Update State ---
     private val _updateState = MutableStateFlow(
         UpdateUiState(signatureSha256 = AppUpdater.installedSignatureSha256(application))
     )
@@ -130,7 +158,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 player.syncTrackMetadata(tracks)
             }
         }
-        loadTrending("all")
+        loadCharts("top")
+        loadDiscover("for_you")
         viewModelScope.launch {
             val s = settingsStore.settingsFlow.first()
             if (s.autoCheckUpdates) {
@@ -139,128 +168,223 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadTrending(genre: String = _selectedChartGenre.value) {
-        _selectedChartGenre.value = genre
-        viewModelScope.launch {
-            _isLoadingTrending.value = true
-            val call = runCatching {
-                when (genre) {
-                    "hiphop" -> DeezerApi.searchTracks("rap français hip hop", 25)
-                    "afro" -> DeezerApi.searchTracks("afrobeats burna boy rema", 25)
-                    "pop" -> DeezerApi.searchTracks("pop hits global", 25)
-                    else -> DeezerApi.fetchTrendingTracks(25)
-                }
-            }
-            call.onSuccess { list ->
-                _trendingTracks.value = list
-                _isLoadingTrending.value = false
-            }.onFailure {
-                _isLoadingTrending.value = false
-            }
-        }
-    }
-
-    fun onLinkInputChange(value: String) {
-        _linkInput.value = value
-        _linkError.value = null
-    }
-
-    fun dismissHomeResolved() {
-        _homeResolvedCollection.value = null
-    }
-
-    fun onSearchQueryChange(value: String) {
-        _searchQuery.value = value
-    }
-
-    fun dismissResolvedCollection() {
-        _resolvedCollection.value = null
-    }
-
-    fun handleSharedText(sharedText: String) {
-        val trimmed = sharedText.trim()
+    /**
+     * Unified Downtify query/link dispatcher (`TopBar` + `HomeScreen` hero + Android Share):
+     * - Links navigate directly to `link` (`LinkScreen`)
+     * - Queries navigate to `search` (`SearchScreen`)
+     */
+    fun submitQueryOrLink(rawInput: String) {
+        val trimmed = rawInput.trim()
         if (trimmed.isBlank()) return
         if (LinkResolver.looksLikeSupportedLink(trimmed)) {
-            _linkInput.value = trimmed
-            _navigationRequest.tryEmit("home")
-            resolveHomeLink(trimmed)
+            openLink(trimmed)
         } else {
             _navigationRequest.tryEmit("search")
             executeSearch(trimmed)
         }
     }
 
-    fun resolveHomeLink(rawInput: String = _linkInput.value) {
-        val input = rawInput.trim()
-        if (input.isBlank()) return
-        _linkInput.value = input
+    fun handleSharedText(sharedText: String) {
+        submitQueryOrLink(sharedText)
+    }
+
+    fun openLink(rawUrl: String) {
+        val url = rawUrl.trim()
+        if (url.isBlank()) return
+        _currentLinkUrl.value = url
         _isResolvingLink.value = true
         _linkError.value = null
-        _homeResolvedCollection.value = null
+        _activeCollection.value = null
+        _navigationRequest.tryEmit("link")
 
         viewModelScope.launch {
-            if (LinkResolver.looksLikeSupportedLink(input)) {
-                runCatching {
-                    LinkResolver.resolveLink(
-                        rawInput = input,
-                        cacheDir = downloadEngine.ytdlpCacheDir,
-                        ensureYtDlpReady = downloadEngine::ensureInitialized
-                    )
-                }.onSuccess { col ->
-                    _isResolvingLink.value = false
-                    _homeResolvedCollection.value = col
-                }.onFailure { e ->
-                    _isResolvingLink.value = false
-                    _linkError.value = e.message ?: "Impossible d'analyser ce lien"
-                }
-            } else {
+            runCatching {
+                LinkResolver.resolveLink(
+                    rawInput = url,
+                    cacheDir = downloadEngine.ytdlpCacheDir,
+                    ensureYtDlpReady = downloadEngine::ensureInitialized
+                )
+            }.onSuccess { col ->
                 _isResolvingLink.value = false
-                _navigationRequest.tryEmit("search")
-                executeSearch(input)
+                _activeCollection.value = col
+            }.onFailure { e ->
+                _isResolvingLink.value = false
+                _linkError.value = e.message ?: "Impossible d'analyser ce lien"
             }
         }
+    }
+
+    fun retryCurrentLink() {
+        val url = _currentLinkUrl.value
+        if (url.isNotBlank()) openLink(url)
+    }
+
+    fun openAlbumCard(album: ResolvedAlbumCard) {
+        val url = album.sourceUrl.ifBlank { "https://www.deezer.com/album/${album.id}" }
+        openLink(url)
+    }
+
+    fun openArtistCard(artist: ResolvedArtistCard) {
+        val url = artist.sourceUrl.ifBlank { "https://www.deezer.com/artist/${artist.id}" }
+        openLink(url)
     }
 
     fun executeSearch(rawQuery: String = _searchQuery.value) {
         val input = rawQuery.trim()
         if (input.isBlank()) return
+        if (LinkResolver.looksLikeSupportedLink(input)) {
+            openLink(input)
+            return
+        }
+
         _searchQuery.value = input
         _isSearching.value = true
-        _resolvedCollection.value = null
+        _searchError.value = null
+        _recentSearches.update { prev ->
+            (listOf(input) + prev.filterNot { it.equals(input, ignoreCase = true) }).take(10)
+        }
 
         viewModelScope.launch {
-            if (LinkResolver.looksLikeSupportedLink(input)) {
-                runCatching {
-                    LinkResolver.resolveLink(
-                        rawInput = input,
-                        cacheDir = downloadEngine.ytdlpCacheDir,
-                        ensureYtDlpReady = downloadEngine::ensureInitialized
-                    )
-                }.onSuccess { col ->
-                    _isSearching.value = false
-                    _resolvedCollection.value = col
-                    _searchResults.value = emptyList()
-                }.onFailure { e ->
-                    _isSearching.value = false
-                    _snackbarEvents.emit(e.message ?: "Impossible d'analyser ce lien")
-                }
-            } else {
-                runCatching { DeezerApi.searchTracks(input, 30) }
-                    .onSuccess { list ->
-                        _isSearching.value = false
-                        _searchResults.value = list
-                        if (list.isEmpty()) {
-                            _snackbarEvents.emit("Aucun résultat pour « $input »")
-                        }
-                    }
-                    .onFailure { e ->
-                        _isSearching.value = false
-                        _snackbarEvents.emit("Erreur recherche : ${e.message}")
-                    }
+            val tracksDef = async { runCatching { DeezerApi.searchTracks(input, 30) }.getOrDefault(emptyList()) }
+            val albumsDef = async { runCatching { DeezerApi.searchAlbums(input, 14) }.getOrDefault(emptyList()) }
+            val artistsDef = async { runCatching { DeezerApi.searchArtists(input, 10) }.getOrDefault(emptyList()) }
+
+            val tracks = tracksDef.await()
+            val albums = albumsDef.await()
+            val artists = artistsDef.await()
+
+            _searchTracks.value = tracks
+            _searchAlbums.value = albums
+            _searchArtists.value = artists
+            _isSearching.value = false
+
+            if (tracks.isEmpty() && albums.isEmpty() && artists.isEmpty()) {
+                _searchError.value = "Aucun résultat trouvé pour « $input »."
             }
         }
     }
 
+    fun clearRecentSearches() {
+        _recentSearches.value = emptyList()
+    }
+
+    fun loadCharts(category: String = "top") {
+        viewModelScope.launch {
+            _isLoadingCharts.value = true
+            val res = runCatching {
+                when (category) {
+                    "pop" -> DeezerApi.searchTracks("pop hits global 2026", 30)
+                    "rap" -> DeezerApi.searchTracks("rap français hip hop hits", 30)
+                    "afro" -> DeezerApi.searchTracks("afrobeats burna boy rema asake", 30)
+                    "dance" -> DeezerApi.searchTracks("dance club electro hits", 30)
+                    else -> DeezerApi.fetchTrendingTracks(30)
+                }
+            }.getOrDefault(emptyList())
+            if (res.isNotEmpty()) {
+                _chartTracks.value = res
+            }
+            _isLoadingCharts.value = false
+        }
+    }
+
+    fun loadDiscover(mood: String = "for_you") {
+        viewModelScope.launch {
+            _isLoadingDiscover.value = true
+            val topLocalArtists = allTracks.value
+                .groupBy { it.artist }
+                .entries
+                .sortedByDescending { (_, list) -> list.sumOf { it.playCount + 1 } }
+                .map { it.key }
+                .filter { it.isNotBlank() && !it.equals("Artiste inconnu", ignoreCase = true) }
+
+            val res = runCatching {
+                when (mood) {
+                    "afrobeats" -> {
+                        _discoverSeedLabel.value = ""
+                        DeezerApi.searchTracks("afrobeats amapiano hits", 25)
+                    }
+                    "french_rap" -> {
+                        _discoverSeedLabel.value = ""
+                        DeezerApi.searchTracks("rap fr nouveautés", 25)
+                    }
+                    "chill" -> {
+                        _discoverSeedLabel.value = ""
+                        DeezerApi.searchTracks("chill r&b soul late night", 25)
+                    }
+                    "electro" -> {
+                        _discoverSeedLabel.value = ""
+                        DeezerApi.searchTracks("melodic house electronic", 25)
+                    }
+                    else -> {
+                        val seedArtist = topLocalArtists.firstOrNull()
+                        if (seedArtist != null) {
+                            _discoverSeedLabel.value = seedArtist
+                            DeezerApi.findSimilarTracks(artist = seedArtist, title = "", limit = 25)
+                        } else {
+                            _discoverSeedLabel.value = ""
+                            DeezerApi.fetchTrendingTracks(25)
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+
+            _discoverTracks.value = res
+            _isLoadingDiscover.value = false
+        }
+    }
+
+    fun openSimilarForResolvedTrack(track: ResolvedTrack) {
+        _similarSeedTitle.value = track.title
+        _similarSeedArtist.value = track.artist
+        _similarSeedCoverUrl.value = track.coverUrl
+        _navigationRequest.tryEmit("similar")
+        fetchSimilarInternal(artist = track.artist, title = track.title)
+    }
+
+    fun openSimilarForLibraryTrack(track: TrackEntity) {
+        _similarSeedTitle.value = track.title
+        _similarSeedArtist.value = track.artist
+        _similarSeedCoverUrl.value = track.coverPath.ifBlank { track.coverUrl }
+        _navigationRequest.tryEmit("similar")
+        fetchSimilarInternal(artist = track.artist, title = track.title)
+    }
+
+    fun searchSimilarByQuery(rawQuery: String) {
+        val q = rawQuery.trim()
+        if (q.isBlank()) return
+        viewModelScope.launch {
+            _isLoadingSimilar.value = true
+            val seed = runCatching { DeezerApi.searchTracks(q, 1).firstOrNull() }.getOrNull()
+            if (seed != null) {
+                _similarSeedTitle.value = seed.title
+                _similarSeedArtist.value = seed.artist
+                _similarSeedCoverUrl.value = seed.coverUrl
+                val list = runCatching {
+                    DeezerApi.findSimilarTracks(artist = seed.artist, title = seed.title, limit = 25)
+                }.getOrDefault(emptyList())
+                _similarTracks.value = list
+            } else {
+                _similarSeedTitle.value = q
+                _similarSeedArtist.value = ""
+                _similarSeedCoverUrl.value = ""
+                _similarTracks.value = runCatching { DeezerApi.searchTracks(q, 25) }.getOrDefault(emptyList())
+            }
+            _isLoadingSimilar.value = false
+        }
+    }
+
+    private fun fetchSimilarInternal(artist: String, title: String) {
+        viewModelScope.launch {
+            _isLoadingSimilar.value = true
+            val list = runCatching {
+                DeezerApi.findSimilarTracks(artist = artist, title = title, limit = 25)
+            }.getOrDefault(emptyList())
+            _similarTracks.value = list
+            _isLoadingSimilar.value = false
+        }
+    }
+
+    // --- Downloads ---
     fun enqueueDownload(track: ResolvedTrack) {
         viewModelScope.launch {
             val existing = dao.findExistingTrack(track.title, track.artist)
@@ -273,14 +397,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun enqueueCollection(collection: ResolvedCollection) {
+    fun enqueueTrackList(tracks: List<ResolvedTrack>) {
+        if (tracks.isEmpty()) return
         viewModelScope.launch {
-            val queued = downloadEngine.enqueueCollection(collection.tracks)
+            val queued = downloadEngine.enqueueCollection(tracks)
             if (queued == 0) {
-                _snackbarEvents.emit("Tous les titres sont déjà dans la bibliothèque")
+                _snackbarEvents.emit("Ces titres sont déjà dans votre bibliothèque")
             } else {
                 _snackbarEvents.emit("$queued titre(s) ajouté(s) à la file")
             }
+        }
+    }
+
+    fun enqueueCollection(collection: ResolvedCollection) {
+        enqueueTrackList(collection.tracks)
+    }
+
+    fun enqueueCollectionAsAlbum(collection: ResolvedCollection) {
+        viewModelScope.launch {
+            val queued = downloadEngine.enqueueCollection(
+                tracks = collection.tracks,
+                asAlbumName = collection.title,
+                asAlbumCoverUrl = collection.coverUrl
+            )
+            if (queued == 0) {
+                _snackbarEvents.emit("Tous les titres sont déjà dans votre bibliothèque")
+            } else {
+                _snackbarEvents.emit("Compilation « ${collection.title} » ($queued titres) ajoutée à la file")
+            }
+        }
+    }
+
+    fun addCollectionToPlaylists(collection: ResolvedCollection) {
+        viewModelScope.launch {
+            val cleanName = collection.title.trim().ifBlank { "Playlist importée" }
+            val playlistId = dao.insertPlaylist(PlaylistEntity(name = cleanName))
+            var linkedLocal = 0
+            for (t in collection.tracks) {
+                val existing = dao.findExistingTrack(t.title, t.artist)
+                if (existing != null && File(existing.filePath).exists()) {
+                    dao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = playlistId, trackId = existing.id))
+                    linkedLocal++
+                }
+            }
+            val queued = downloadEngine.enqueueCollection(collection.tracks)
+            _snackbarEvents.emit(
+                buildString {
+                    append("Playlist « $cleanName » créée")
+                    if (linkedLocal > 0) append(" ($linkedLocal liés)")
+                    if (queued > 0) append(" · $queued téléchargement(s) lancé(s)")
+                }
+            )
         }
     }
 
@@ -307,9 +474,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Library & Cover/Lyrics Repair ---
     fun toggleLike(track: TrackEntity) {
         viewModelScope.launch {
             dao.setLiked(track.id, !track.liked)
+        }
+    }
+
+    fun repairTrackCover(track: TrackEntity) {
+        viewModelScope.launch {
+            _snackbarEvents.emit("Recherche de la vraie pochette d'album pour « ${track.title} »…")
+            downloadEngine.repairTrackCoverAndTags(track)
+                .onSuccess { updated ->
+                    _snackbarEvents.emit("Pochette & album mis à jour : ${updated.album}")
+                }
+                .onFailure { e ->
+                    _snackbarEvents.emit(e.message ?: "Impossible de mettre à jour la pochette")
+                }
         }
     }
 
@@ -373,7 +554,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Settings & Engine ---
+    // --- Settings & Updates ---
     fun setAudioFormat(format: AudioFormat) {
         viewModelScope.launch { settingsStore.setAudioFormat(format) }
     }
@@ -384,10 +565,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setExportPublicMusic(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setExportToPublicMusic(enabled) }
-    }
-
-    fun setAutoCheckUpdates(enabled: Boolean) {
-        viewModelScope.launch { settingsStore.setAutoCheckUpdates(enabled) }
     }
 
     fun updateYtDlpEngine() {

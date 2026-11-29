@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,313 +20,402 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.elfred434.loadtify.model.ResolvedCollection
+import com.elfred434.loadtify.data.local.DownloadTaskEntity
+import com.elfred434.loadtify.model.ResolvedAlbumCard
+import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedTrack
-import com.elfred434.loadtify.ui.components.CoverArtwork
+import com.elfred434.loadtify.player.PlayerUiState
+import com.elfred434.loadtify.ui.components.DowntifyChipsRow
+import com.elfred434.loadtify.ui.components.DowntifyMediaTile
 import com.elfred434.loadtify.ui.components.ResolvedTrackRow
+import com.elfred434.loadtify.ui.components.SourceBrandBadge
 import com.elfred434.loadtify.ui.theme.NocturneAccent
-import com.elfred434.loadtify.ui.theme.NocturneBg
-import com.elfred434.loadtify.ui.theme.NocturneButtonGreen
-import com.elfred434.loadtify.ui.theme.NocturneFaint
-import com.elfred434.loadtify.ui.theme.NocturneLine2
 import com.elfred434.loadtify.ui.theme.NocturneLine3
 import com.elfred434.loadtify.ui.theme.NocturneMuted
 import com.elfred434.loadtify.ui.theme.NocturneSurface
+import com.elfred434.loadtify.ui.theme.NocturneSurface2
 import com.elfred434.loadtify.ui.theme.NocturneText
 import com.elfred434.loadtify.ui.theme.NocturneText2
 
+/**
+ * 1:1 port of Downtify's `SearchView.vue`:
+ * - Empty state: 3 Tip cards (`Cherchez par nom`, `Collez un lien Spotify`, `Collez un lien YouTube Music`)
+ *   + `Recherches récentes` pills
+ * - Active query: `Tout | Titres | Albums | Artistes` chips + Song rows + 2-col Album tiles +
+ *   2-col circular Artist tiles!
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     query: String,
-    isSearching: Boolean,
-    results: List<ResolvedTrack>,
-    resolvedCollection: ResolvedCollection?,
+    isLoading: Boolean,
+    errorMessage: String?,
+    searchTracks: List<ResolvedTrack>,
+    searchAlbums: List<ResolvedAlbumCard>,
+    searchArtists: List<ResolvedArtistCard>,
+    recentSearches: List<String>,
     downloadedKeys: Set<String>,
-    previewPlayingId: String?,
-    onQueryChange: (String) -> Unit,
-    onSearch: () -> Unit,
+    downloadTasks: List<DownloadTaskEntity>,
+    playerState: PlayerUiState,
+    onRunRecentSearch: (String) -> Unit,
+    onClearRecentSearches: () -> Unit,
     onDownloadSingle: (ResolvedTrack) -> Unit,
-    onDownloadAllCollection: (ResolvedCollection) -> Unit,
-    onDismissCollection: () -> Unit,
-    onTogglePreview: (ResolvedTrack) -> Unit
+    onPreviewTrack: (ResolvedTrack) -> Unit,
+    onFindSimilar: (ResolvedTrack) -> Unit,
+    onOpenAlbum: (ResolvedAlbumCard) -> Unit,
+    onOpenArtist: (ResolvedArtistCard) -> Unit
 ) {
-    val focusManager = LocalFocusManager.current
+    var activeFilter by remember(query) { mutableStateOf("all") }
+    val taskByKey = remember(downloadTasks) {
+        downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(NocturneBg)
-            .padding(horizontal = 16.dp)
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize()
     ) {
-        Spacer(modifier = Modifier.height(14.dp))
-        Text(
-            text = "Recherche",
-            fontSize = 27.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = NocturneText,
-            letterSpacing = (-0.7).sp
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = "Titres, artistes, albums ou liens directs",
-            fontSize = 13.sp,
-            color = NocturneMuted
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(NocturneSurface)
-                    .border(1.dp, NocturneLine3, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = NocturneMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Artiste, titre ou lien URL…",
-                            fontSize = 13.5.sp,
-                            color = NocturneFaint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = TextStyle(color = NocturneText, fontSize = 13.5.sp),
-                        cursorBrush = SolidColor(NocturneAccent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                focusManager.clearFocus()
-                                onSearch()
-                            }
-                        ),
-                        modifier = Modifier.fillMaxWidth()
+        if (query.isBlank()) {
+            // Empty state (`SearchView.vue` lines 5-47)
+            item {
+                Column {
+                    Text(
+                        text = "Recherche",
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NocturneText,
+                        letterSpacing = (-0.5).sp
                     )
-                }
-                if (query.isNotEmpty()) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Effacer",
-                        tint = NocturneMuted,
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clickable { onQueryChange("") }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "Trouvez titres, albums et artistes.",
+                        fontSize = 14.sp,
+                        color = NocturneMuted
                     )
                 }
             }
 
-            Button(
-                onClick = {
-                    focusManager.clearFocus()
-                    onSearch()
-                },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = NocturneButtonGreen,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                modifier = Modifier.height(42.dp)
-            ) {
-                Text("Chercher", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 148.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (isSearching) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = NocturneAccent, strokeWidth = 2.5.dp)
-                    }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SearchTipCard(
+                        badge = {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = null,
+                                tint = NocturneAccent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        title = "Cherchez par nom",
+                        body = "Tapez un titre, un artiste ou un album dans la barre en haut."
+                    )
+                    SearchTipCard(
+                        badge = { SourceBrandBadge("spotify") },
+                        title = "Collez un lien Spotify",
+                        body = "Les titres, albums, playlists et artistes s'ouvrent avec leurs vraies pochettes."
+                    )
+                    SearchTipCard(
+                        badge = { SourceBrandBadge("youtube") },
+                        title = "Collez un lien YouTube Music",
+                        body = "Collez n'importe quel lien YouTube ou YouTube Music et appuyez sur Ouvrir."
+                    )
                 }
             }
 
-            if (resolvedCollection != null) {
+            if (recentSearches.isNotEmpty()) {
                 item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(NocturneSurface)
-                            .border(1.dp, NocturneAccent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CoverArtwork(coverUrl = resolvedCollection.coverUrl, size = 56.dp, cornerRadius = 10.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = resolvedCollection.kind.uppercase(),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = NocturneAccent,
-                                    letterSpacing = 0.8.sp
-                                )
-                                Text(
-                                    text = resolvedCollection.title,
-                                    fontWeight = FontWeight.Bold,
-                                    color = NocturneText,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${resolvedCollection.subtitle} · ${resolvedCollection.tracks.size} titres",
-                                    fontSize = 12.sp,
-                                    color = NocturneMuted
-                                )
-                            }
-                            IconButton(onClick = onDismissCollection) {
-                                Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = NocturneMuted)
-                            }
-                        }
-
-                        Button(
-                            onClick = { onDownloadAllCollection(resolvedCollection) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NocturneButtonGreen,
-                                contentColor = Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Tout télécharger (${resolvedCollection.tracks.size} titres)")
+                            Text(
+                                text = "Recherches récentes",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = NocturneText
+                            )
+                            Text(
+                                text = "Effacer",
+                                fontSize = 12.5.sp,
+                                color = NocturneMuted,
+                                modifier = Modifier.clickable(onClick = onClearRecentSearches)
+                            )
                         }
-                    }
-                }
-                items(resolvedCollection.tracks, key = { "${it.source}_${it.id}" }) { track ->
-                    ResolvedTrackRow(
-                        track = track,
-                        isDownloaded = downloadedKeys.contains(track.contentKey),
-                        isPreviewPlaying = previewPlayingId == track.id,
-                        onPreviewToggle = { onTogglePreview(track) },
-                        onDownload = { onDownloadSingle(track) }
-                    )
-                }
-            } else if (results.isEmpty() && !isSearching) {
-                item {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Recherches rapides",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = NocturneText
-                        )
-                        val suggestions = listOf(
-                            "Damso",
-                            "Burna Boy",
-                            "The Weeknd",
-                            "Aya Nakamura",
-                            "Gazo",
-                            "Rema",
-                            "Ninho",
-                            "Daft Punk"
-                        )
-                        suggestions.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                pair.forEach { artist ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(NocturneSurface)
-                                            .border(1.dp, NocturneLine2, RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                onQueryChange(artist)
-                                                onSearch()
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                                    ) {
-                                        Text(
-                                            text = artist,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.5.sp,
-                                            color = NocturneText2
-                                        )
-                                    }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            recentSearches.forEach { q ->
+                                Row(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(NocturneSurface)
+                                        .border(1.dp, NocturneLine3, RoundedCornerShape(50))
+                                        .clickable { onRunRecentSearch(q) }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = NocturneMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = q,
+                                        fontSize = 13.sp,
+                                        color = NocturneText2
+                                    )
                                 }
                             }
                         }
                     }
                 }
-            } else {
-                items(results, key = { "${it.source}_${it.id}" }) { track ->
-                    ResolvedTrackRow(
-                        track = track,
-                        isDownloaded = downloadedKeys.contains(track.contentKey),
-                        isPreviewPlaying = previewPlayingId == track.id,
-                        onPreviewToggle = { onTogglePreview(track) },
-                        onDownload = { onDownloadSingle(track) }
+            }
+            return@LazyColumn
+        }
+
+        // Active Query Header (`SearchView.vue` line 51)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Résultats pour « $query »",
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = NocturneText,
+                    letterSpacing = (-0.4).sp
+                )
+                DowntifyChipsRow(
+                    chips = listOf(
+                        "all" to "Tout",
+                        "songs" to "Titres (${searchTracks.size})",
+                        "albums" to "Albums (${searchAlbums.size})",
+                        "artists" to "Artistes (${searchArtists.size})"
+                    ),
+                    selectedKey = activeFilter,
+                    onSelect = { activeFilter = it }
+                )
+            }
+        }
+
+        if (isLoading) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 36.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = NocturneAccent)
+                }
+            }
+            return@LazyColumn
+        }
+
+        if (errorMessage != null && searchTracks.isEmpty() && searchAlbums.isEmpty() && searchArtists.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = errorMessage,
+                        color = NocturneMuted,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
+            return@LazyColumn
+        }
+
+        // 1. Songs section
+        val showSongs = (activeFilter == "all" || activeFilter == "songs") && searchTracks.isNotEmpty()
+        if (showSongs) {
+            if (activeFilter == "all") {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Titres", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = NocturneText)
+                        if (searchTracks.size > 6) {
+                            Text(
+                                text = "Voir tout",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NocturneAccent,
+                                modifier = Modifier.clickable { activeFilter = "songs" }
+                            )
+                        }
+                    }
+                }
+            }
+
+            val tracksToShow = if (activeFilter == "all") searchTracks.take(6) else searchTracks
+            items(tracksToShow, key = { "${it.id}_${it.title}_${it.artist}" }) { track ->
+                val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
+                ResolvedTrackRow(
+                    track = track,
+                    isDownloaded = downloadedKeys.contains(key),
+                    activeTask = taskByKey[key],
+                    isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
+                    onPreviewToggle = { onPreviewTrack(track) },
+                    onFindSimilar = onFindSimilar,
+                    onDownload = { onDownloadSingle(track) }
+                )
+            }
+        }
+
+        // 2. Albums section (`SearchView.vue` lines 105-128)
+        val showAlbums = (activeFilter == "all" || activeFilter == "albums") && searchAlbums.isNotEmpty()
+        if (showAlbums) {
+            if (activeFilter == "all") {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Albums", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = NocturneText)
+                        if (searchAlbums.size > 6) {
+                            Text(
+                                text = "Voir tout",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NocturneAccent,
+                                modifier = Modifier.clickable { activeFilter = "albums" }
+                            )
+                        }
+                    }
+                }
+            }
+
+            val albumsToShow = if (activeFilter == "all") searchAlbums.take(6) else searchAlbums
+            items(albumsToShow.chunked(2)) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    pair.forEach { album ->
+                        Box(modifier = Modifier.weight(1f)) {
+                            DowntifyMediaTile(
+                                title = album.title,
+                                subtitle = album.artist,
+                                coverUrl = album.coverUrl,
+                                onClick = { onOpenAlbum(album) }
+                            )
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        // 3. Artists section (`SearchView.vue` lines 131-151 — circular tiles!)
+        val showArtists = (activeFilter == "all" || activeFilter == "artists") && searchArtists.isNotEmpty()
+        if (showArtists) {
+            if (activeFilter == "all") {
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Artistes", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = NocturneText)
+                        if (searchArtists.size > 6) {
+                            Text(
+                                text = "Voir tout",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NocturneAccent,
+                                modifier = Modifier.clickable { activeFilter = "artists" }
+                            )
+                        }
+                    }
+                }
+            }
+
+            val artistsToShow = if (activeFilter == "all") searchArtists.take(6) else searchArtists
+            items(artistsToShow.chunked(2)) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    pair.forEach { artist ->
+                        Box(modifier = Modifier.weight(1f)) {
+                            DowntifyMediaTile(
+                                title = artist.name,
+                                subtitle = "Artiste",
+                                coverUrl = artist.pictureUrl,
+                                isRound = true,
+                                onClick = { onOpenArtist(artist) }
+                            )
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchTipCard(
+    badge: @Composable () -> Unit,
+    title: String,
+    body: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(NocturneSurface)
+            .border(1.dp, NocturneLine3, RoundedCornerShape(14.dp))
+            .padding(15.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(NocturneSurface2),
+            contentAlignment = Alignment.Center
+        ) {
+            badge()
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = NocturneText)
+            Spacer(Modifier.height(2.dp))
+            Text(body, fontSize = 12.5.sp, color = NocturneMuted, lineHeight = 18.sp)
         }
     }
 }

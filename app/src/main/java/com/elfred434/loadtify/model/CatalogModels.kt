@@ -68,14 +68,32 @@ data class ResolvedTrack(
         get() = "${artist.trim().lowercase()}|${title.trim().lowercase()}"
 }
 
+data class ResolvedAlbumCard(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val coverUrl: String,
+    val recordType: String = "album", // album, single, ep
+    val sourceUrl: String
+)
+
+data class ResolvedArtistCard(
+    val id: String,
+    val name: String,
+    val pictureUrl: String,
+    val sourceUrl: String
+)
+
 data class ResolvedCollection(
     val kind: String, // "track", "album", "playlist", "artist"
     val title: String,
     val subtitle: String,
     val coverUrl: String,
     val source: String,
+    val sourceUrl: String = "",
     val releaseYear: String = "",
-    val tracks: List<ResolvedTrack>
+    val tracks: List<ResolvedTrack>,
+    val albums: List<ResolvedAlbumCard> = emptyList()
 )
 
 data class LrcLine(

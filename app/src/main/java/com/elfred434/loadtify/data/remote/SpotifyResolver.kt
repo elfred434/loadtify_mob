@@ -1,24 +1,32 @@
 package com.elfred434.loadtify.data.remote
 
+import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 
 /**
  * Resolves Spotify tracks, albums, playlists and artists directly from
- * public `open.spotify.com/embed` endpoints — no API key, no account, no Premium.
- * Ported from Downtify's `downtify/spotify.py`.
+ * public `open.spotify.com/embed` + Spotify WebPlayer Partner GraphQL —
+ * 1:1 port of Downtify's `downtify/spotify.py`:
+ * - Playlists fetch ALL tracks (even >100) with each song's OWN 640px album
+ *   cover, real album name, album artist, and release year — NEVER stamping
+ *   the playlist's mosaic/banner cover onto individual tracks.
+ * - Sparse Spotify tracks are enriched via per-track embed + OG album lookup.
  */
 object SpotifyResolver {
 
@@ -50,11 +58,24 @@ object SpotifyResolver {
     private val SMALL_COVER_PREFIXES = listOf("ab67616d00001e02", "ab67616d00004851")
     private const val LARGEST_COVER_PREFIX = "ab67616d0000b273"
 
+    private const val PARTNER_API = "https://api-partner.spotify.com/pathfinder/v1/query"
+    private const val FETCH_PLAYLIST_HASH =
+        "a65e12194ed5fc443a1cdebed5fabe33ca5b07b987185d63c72483867ad13cb4"
+    private const val GRAPHQL_PAGE_LIMIT = 100
+
     fun isSpotifyUrl(input: String): Boolean {
         val text = input.trim()
         return text.startsWith("spotify:") ||
             SPOTIFY_URL_REGEX.containsMatchIn(text) ||
             SPOTIFY_SHORT_REGEX.containsMatchIn(text)
+    }
+
+    fun isPlaylistOrMosaicCoverUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        val lower = url.lowercase()
+        return lower.contains("ab67706f") ||
+            lower.contains("ab67706c") ||
+            lower.contains("mosaic.scdn.co")
     }
 
     fun parseSpotifyUrl(url: String): Pair<String, String>? {
@@ -89,124 +110,439 @@ object SpotifyResolver {
         val (kind, spotifyId) = parseSpotifyUrl(resolvedUrl)
             ?: throw IllegalArgumentException("Lien Spotify non reconnu")
 
-        val entity = fetchEmbedEntity(kind, spotifyId)
+        val payload = fetchEmbedPayload(kind, spotifyId)
+        val entity = extractEntityFromPayload(payload)
         val title = entity.str("title").ifBlank { entity.str("name") }.ifBlank { "Spotify" }
-        val cover = extractCoverUrl(entity)
+        val collectionCover = extractCoverUrl(entity)
         val releaseYear = extractYear(entity)
 
         when (kind) {
             "track" -> {
-                val artists = extractArtists(entity)
-                val primaryArtist = artists.firstOrNull() ?: "Artiste inconnu"
-                val durationSec = ((entity.long("duration") ?: 0L) / 1000L).toInt()
-                val explicit = entity.bool("isExplicit")
-                val preview = entity["audioPreview"]?.objOrNull()?.str("url").orEmpty()
-
-                // Enrich album title & track number from public track page OG tags if absent
-                var albumName = entity["albumOfTrack"]?.objOrNull()?.str("name")
-                    ?: entity["album"]?.objOrNull()?.str("name")
-                    ?: ""
-                var trackNum = entity.int("trackNumber") ?: 0
-                var year = releaseYear
-
-                if (albumName.isBlank() || year.isBlank()) {
-                    val og = fetchTrackAlbumMetadata(spotifyId)
-                    if (albumName.isBlank()) albumName = og.first
-                    if (trackNum == 0) trackNum = og.second
-                    if (year.isBlank()) year = og.third
-                }
-
-                val track = ResolvedTrack(
-                    id = "spotify:$spotifyId",
-                    source = "spotify",
-                    title = title,
-                    artist = artists.joinToString(", ").ifBlank { primaryArtist },
-                    artists = artists.ifEmpty { listOf(primaryArtist) },
-                    album = albumName.ifBlank { title },
-                    albumArtist = primaryArtist,
-                    durationSec = durationSec,
-                    trackNumber = trackNum,
-                    releaseYear = year,
-                    coverUrl = cover,
-                    explicit = explicit,
-                    previewUrl = preview,
-                    sourceUrl = "https://open.spotify.com/track/$spotifyId"
-                )
+                val track = buildSingleTrackFromEntity(entity, spotifyId, releaseYear, withAlbumLookup = true)
                 ResolvedCollection(
                     kind = "track",
                     title = track.title,
                     subtitle = track.artist,
-                    coverUrl = cover,
+                    coverUrl = track.coverUrl.ifBlank { collectionCover },
                     source = "Spotify",
-                    releaseYear = year,
+                    sourceUrl = "https://open.spotify.com/track/$spotifyId",
+                    releaseYear = track.releaseYear,
                     tracks = listOf(track)
                 )
             }
 
-            "album", "playlist", "artist" -> {
-                val ownerOrArtist = extractArtists(entity).joinToString(", ")
-                    .ifBlank { entity.str("subtitle") }
-                val rawList = entity["trackList"]?.arrayOrNull() ?: JsonArray(emptyList())
-                val tracks = rawList.mapIndexedNotNull { index, item ->
-                    val obj = item.objOrNull() ?: return@mapIndexedNotNull null
-                    val inner = obj["track"]?.objOrNull() ?: obj
-                    val tTitle = inner.str("title").ifBlank { inner.str("name") }
-                    if (tTitle.isBlank()) return@mapIndexedNotNull null
+            "playlist" -> {
+                val owner = entity.str("subtitle")
+                val embedTracks = parseEmbedTrackRows(
+                    entity = entity,
+                    kind = "playlist",
+                    parentId = spotifyId,
+                    parentTitle = title,
+                    parentArtist = "",
+                    parentYear = "",
+                    // CRITICAL: Never pass the playlist cover onto individual songs!
+                    fallbackCover = ""
+                )
+                val previewByTrackId = embedTracks
+                    .filter { it.previewUrl.isNotBlank() }
+                    .associate { it.id.removePrefix("spotify:") to it.previewUrl }
 
-                    val rowSubtitle = inner.str("subtitle").ifBlank { obj.str("subtitle") }
-                    val rowArtists = extractArtists(inner).ifEmpty {
-                        rowSubtitle.split(",", "&")
-                            .map { it.replace("\u00A0", " ").trim() }
-                            .filter { it.isNotBlank() }
+                val token = extractAccessToken(payload)
+                val graphqlPair = if (!token.isNullOrBlank()) {
+                    runCatching { fetchAllPlaylistTracksGraphQl(spotifyId, token) }.getOrNull()
+                } else null
+
+                val finalTitle = graphqlPair?.first?.takeIf { it.isNotBlank() } ?: title
+                val tracks = if (graphqlPair != null && graphqlPair.second.isNotEmpty()) {
+                    graphqlPair.second.map { t ->
+                        val rawId = t.id.removePrefix("spotify:")
+                        val prev = previewByTrackId[rawId].orEmpty()
+                        if (prev.isNotBlank() && t.previewUrl.isBlank()) t.copy(previewUrl = prev) else t
                     }
-                    val artistJoined = rowArtists.joinToString(", ")
-                        .ifBlank { ownerOrArtist.ifBlank { "Artiste inconnu" } }
-                    val uri = inner.str("uri")
-                    val tid = uri.substringAfterLast(":", "item_$index")
-                    val durSec = ((inner.long("duration") ?: 0L) / 1000L).toInt()
-                    val rowCover = extractCoverUrl(inner).ifBlank { cover }
-                    val preview = inner["audioPreview"]?.objOrNull()?.str("url").orEmpty()
-
-                    ResolvedTrack(
-                        id = "spotify:$tid",
-                        source = "spotify",
-                        title = tTitle,
-                        artist = artistJoined,
-                        artists = rowArtists.ifEmpty { listOf(artistJoined) },
-                        album = if (kind == "album") title else "",
-                        albumArtist = if (kind == "album") {
-                            ownerOrArtist.ifBlank { rowArtists.firstOrNull().orEmpty() }
-                        } else {
-                            rowArtists.firstOrNull() ?: artistJoined
-                        },
-                        durationSec = durSec,
-                        trackNumber = if (kind == "album") index + 1 else 0,
-                        releaseYear = releaseYear,
-                        coverUrl = rowCover,
-                        explicit = inner.bool("isExplicit"),
-                        previewUrl = preview,
-                        sourceUrl = if (uri.startsWith("spotify:track:")) {
-                            "https://open.spotify.com/track/$tid"
-                        } else {
-                            "https://open.spotify.com/$kind/$spotifyId"
-                        }
-                    )
+                } else {
+                    // Enrich first visible embed tracks concurrently so their real covers show immediately
+                    enrichEmbedPlaylistTracks(embedTracks)
                 }
 
                 ResolvedCollection(
-                    kind = kind,
-                    title = title,
-                    subtitle = ownerOrArtist.ifBlank { "${tracks.size} titres" },
-                    coverUrl = cover,
+                    kind = "playlist",
+                    title = finalTitle,
+                    subtitle = owner.ifBlank { "Spotify" },
+                    coverUrl = collectionCover,
                     source = "Spotify",
-                    releaseYear = releaseYear,
+                    sourceUrl = "https://open.spotify.com/playlist/$spotifyId",
                     tracks = tracks
+                )
+            }
+
+            "album" -> {
+                val albumArtist = extractArtists(entity).joinToString(", ")
+                    .ifBlank { entity.str("subtitle") }
+                val year = releaseYear.ifBlank { fetchAlbumReleaseYearFromOpenPage(spotifyId) }
+                val tracks = parseEmbedTrackRows(
+                    entity = entity,
+                    kind = "album",
+                    parentId = spotifyId,
+                    parentTitle = title,
+                    parentArtist = albumArtist,
+                    parentYear = year,
+                    // For an album, every track legitimately belongs to this album & cover!
+                    fallbackCover = collectionCover
+                )
+                ResolvedCollection(
+                    kind = "album",
+                    title = title,
+                    subtitle = albumArtist,
+                    coverUrl = collectionCover,
+                    source = "Spotify",
+                    sourceUrl = "https://open.spotify.com/album/$spotifyId",
+                    releaseYear = year,
+                    tracks = tracks
+                )
+            }
+
+            "artist" -> {
+                val embedTracks = parseEmbedTrackRows(
+                    entity = entity,
+                    kind = "artist",
+                    parentId = spotifyId,
+                    parentTitle = title,
+                    parentArtist = title,
+                    parentYear = "",
+                    // Never stamp artist portrait as the song's album cover!
+                    fallbackCover = ""
+                )
+                val enriched = enrichEmbedPlaylistTracks(embedTracks)
+                val deezerAlbums = runCatching { DeezerApi.searchAlbums(title, limit = 12) }
+                    .getOrDefault(emptyList())
+
+                ResolvedCollection(
+                    kind = "artist",
+                    title = title,
+                    subtitle = "Titres populaires",
+                    coverUrl = collectionCover,
+                    source = "Spotify",
+                    sourceUrl = "https://open.spotify.com/artist/$spotifyId",
+                    tracks = enriched,
+                    albums = deezerAlbums
                 )
             }
 
             else -> throw IllegalArgumentException("Type Spotify non pris en charge : $kind")
         }
     }
+
+    /**
+     * Port of Downtify's `enrich_track_from_spotify_if_sparse`:
+     * Ensures any Spotify track has its genuine individual 640px cover, real album name,
+     * track number and release year before downloading.
+     */
+    suspend fun enrichTrackIfSparse(track: ResolvedTrack): ResolvedTrack = withContext(Dispatchers.IO) {
+        val rawId = when {
+            track.id.startsWith("spotify:") -> track.id.removePrefix("spotify:")
+            track.sourceUrl.contains("open.spotify.com/track/") ->
+                parseSpotifyUrl(track.sourceUrl)?.second.orEmpty()
+            else -> ""
+        }
+        if (rawId.length != 22) return@withContext track
+
+        val needsCover = track.coverUrl.isBlank() || isPlaylistOrMosaicCoverUrl(track.coverUrl)
+        val needsAlbum = track.album.isBlank()
+        val needsYear = track.releaseYear.isBlank()
+        if (!needsCover && !needsAlbum && !needsYear) {
+            return@withContext track.copy(coverUrl = upgradeCoverUrl(track.coverUrl))
+        }
+
+        runCatching {
+            val payload = fetchEmbedPayload("track", rawId)
+            val entity = extractEntityFromPayload(payload)
+            val full = buildSingleTrackFromEntity(
+                entity = entity,
+                spotifyId = rawId,
+                fallbackYear = track.releaseYear,
+                withAlbumLookup = needsAlbum || needsYear
+            )
+            track.copy(
+                title = track.title.ifBlank { full.title },
+                artist = track.artist.ifBlank { full.artist },
+                artists = if (track.artists.isNotEmpty()) track.artists else full.artists,
+                album = track.album.ifBlank { full.album },
+                albumArtist = track.albumArtist.ifBlank { full.albumArtist },
+                durationSec = if (track.durationSec > 0) track.durationSec else full.durationSec,
+                trackNumber = if (track.trackNumber > 0) track.trackNumber else full.trackNumber,
+                releaseYear = track.releaseYear.ifBlank { full.releaseYear },
+                coverUrl = if (!needsCover) upgradeCoverUrl(track.coverUrl) else full.coverUrl,
+                explicit = track.explicit || full.explicit,
+                previewUrl = track.previewUrl.ifBlank { full.previewUrl }
+            )
+        }.getOrDefault(track)
+    }
+
+    private suspend fun enrichEmbedPlaylistTracks(tracks: List<ResolvedTrack>): List<ResolvedTrack> =
+        coroutineScope {
+            // Enrich up to the first 25 tracks in parallel if GraphQL wasn't available
+            val head = tracks.take(25).map { t ->
+                async(Dispatchers.IO) {
+                    if (t.coverUrl.isBlank()) {
+                        runCatching { enrichTrackIfSparse(t) }.getOrDefault(t)
+                    } else t
+                }
+            }.awaitAll()
+            head + tracks.drop(25)
+        }
+
+    private fun buildSingleTrackFromEntity(
+        entity: JsonObject,
+        spotifyId: String,
+        fallbackYear: String,
+        withAlbumLookup: Boolean
+    ): ResolvedTrack {
+        val title = entity.str("title").ifBlank { entity.str("name") }.ifBlank { "Spotify" }
+        val artists = extractArtists(entity)
+        val primaryArtist = artists.firstOrNull() ?: "Artiste inconnu"
+        val durationSec = ((entity.long("duration") ?: 0L) / 1000L).toInt()
+        val explicit = entity.bool("isExplicit")
+        val preview = entity["audioPreview"]?.objOrNull()?.str("url").orEmpty()
+        val cover = extractCoverUrl(entity)
+
+        var albumName = entity["albumOfTrack"]?.objOrNull()?.str("name")
+            ?: entity["album"]?.objOrNull()?.str("name")
+            ?: ""
+        var albumArtist = primaryArtist
+        var trackNum = entity.int("trackNumber") ?: 0
+        var year = extractYear(entity).ifBlank { fallbackYear }
+
+        if (withAlbumLookup && (albumName.isBlank() || year.isBlank())) {
+            val og = fetchTrackAlbumMetadata(spotifyId)
+            if (albumName.isBlank() && og.albumName.isNotBlank()) albumName = og.albumName
+            if (og.albumArtist.isNotBlank()) albumArtist = og.albumArtist
+            if (trackNum == 0 && og.trackNumber > 0) trackNum = og.trackNumber
+            if (year.isBlank() && og.year.isNotBlank()) year = og.year
+        }
+
+        return ResolvedTrack(
+            id = "spotify:$spotifyId",
+            source = "spotify",
+            title = title,
+            artist = artists.joinToString(", ").ifBlank { primaryArtist },
+            artists = artists.ifEmpty { listOf(primaryArtist) },
+            album = albumName.ifBlank { title },
+            albumArtist = albumArtist,
+            durationSec = durationSec,
+            trackNumber = trackNum,
+            releaseYear = year,
+            coverUrl = cover,
+            explicit = explicit,
+            previewUrl = preview,
+            sourceUrl = "https://open.spotify.com/track/$spotifyId"
+        )
+    }
+
+    private fun parseEmbedTrackRows(
+        entity: JsonObject,
+        kind: String,
+        parentId: String,
+        parentTitle: String,
+        parentArtist: String,
+        parentYear: String,
+        fallbackCover: String
+    ): List<ResolvedTrack> {
+        val rawList = entity["trackList"]?.arrayOrNull() ?: JsonArray(emptyList())
+        return rawList.mapIndexedNotNull { index, item ->
+            val obj = item.objOrNull() ?: return@mapIndexedNotNull null
+            val inner = obj["track"]?.objOrNull() ?: obj
+            val tTitle = inner.str("title").ifBlank { inner.str("name") }
+            if (tTitle.isBlank()) return@mapIndexedNotNull null
+
+            val rowSubtitle = inner.str("subtitle").ifBlank { obj.str("subtitle") }
+            val rowArtists = extractArtists(inner).ifEmpty {
+                // Spotify joins multiple artists in subtitle with ",\u00A0" (comma + NBSP)
+                rowSubtitle.split(",\u00A0", "，")
+                    .map { it.replace("\u00A0", " ").trim() }
+                    .filter { it.isNotBlank() }
+            }
+            val artistJoined = rowArtists.joinToString(", ")
+                .ifBlank { parentArtist.ifBlank { "Artiste inconnu" } }
+            val uri = inner.str("uri")
+            val tid = uri.substringAfterLast(":", "item_$index")
+            val durSec = ((inner.long("duration") ?: 0L) / 1000L).toInt()
+            val rowCover = extractCoverUrl(inner).ifBlank { fallbackCover }
+            val preview = inner["audioPreview"]?.objOrNull()?.str("url").orEmpty()
+
+            ResolvedTrack(
+                id = "spotify:$tid",
+                source = "spotify",
+                title = tTitle,
+                artist = artistJoined,
+                artists = rowArtists.ifEmpty { listOf(artistJoined) },
+                album = if (kind == "album") parentTitle else "",
+                albumArtist = if (kind == "album") {
+                    parentArtist.ifBlank { rowArtists.firstOrNull().orEmpty() }
+                } else {
+                    rowArtists.firstOrNull() ?: artistJoined
+                },
+                durationSec = durSec,
+                trackNumber = if (kind == "album") index + 1 else 0,
+                releaseYear = parentYear,
+                coverUrl = rowCover,
+                explicit = inner.bool("isExplicit"),
+                previewUrl = preview,
+                sourceUrl = if (uri.startsWith("spotify:track:")) {
+                    "https://open.spotify.com/track/$tid"
+                } else {
+                    "https://open.spotify.com/$kind/$parentId"
+                }
+            )
+        }
+    }
+
+    /**
+     * Port of Downtify's `_graphql_all_tracks`:
+     * Paginates `fetchPlaylist` on Spotify's Partner GraphQL endpoint so EVERY track
+     * in a playlist gets its own `albumOfTrack.coverArt` (640px), `albumOfTrack.name`,
+     * `albumOfTrack.artists`, and `albumOfTrack.date`.
+     */
+    private suspend fun fetchAllPlaylistTracksGraphQl(
+        playlistId: String,
+        token: String
+    ): Pair<String, List<ResolvedTrack>> = coroutineScope {
+        val firstPv2 = fetchPlaylistGraphQlPage(playlistId, token, offset = 0, limit = GRAPHQL_PAGE_LIMIT)
+        val playlistName = firstPv2.str("name")
+        val firstContent = firstPv2["content"]?.objOrNull()
+        val firstItems = firstContent?.get("items")?.arrayOrNull()?.toList().orEmpty()
+        val totalCount = firstContent?.int("totalCount") ?: firstItems.size
+
+        val allItems = ArrayList<JsonElement>(totalCount.coerceAtLeast(firstItems.size))
+        allItems.addAll(firstItems)
+
+        val pageSize = firstItems.size
+        if (pageSize > 0 && pageSize < totalCount) {
+            val cappedTotal = totalCount.coerceAtMost(600)
+            val offsets = (pageSize until cappedTotal step pageSize).toList()
+            for (chunk in offsets.chunked(4)) {
+                val pages = chunk.map { off ->
+                    async(Dispatchers.IO) {
+                        runCatching {
+                            val pv2 = fetchPlaylistGraphQlPage(playlistId, token, off, GRAPHQL_PAGE_LIMIT)
+                            pv2["content"]?.objOrNull()?.get("items")?.arrayOrNull()?.toList().orEmpty()
+                        }.getOrDefault(emptyList())
+                    }
+                }.awaitAll()
+                pages.forEach { allItems.addAll(it) }
+            }
+        }
+
+        val tracks = allItems.mapNotNull(::parseGraphQlPlaylistItem)
+        playlistName to tracks
+    }
+
+    private fun fetchPlaylistGraphQlPage(
+        playlistId: String,
+        token: String,
+        offset: Int,
+        limit: Int
+    ): JsonObject {
+        val variables = """{"uri":"spotify:playlist:$playlistId","offset":$offset,"limit":$limit,"enableWatchFeedEntrypoint":false,"includeEpisodeContentRatingsV2":false}"""
+        val extensions = """{"persistedQuery":{"version":1,"sha256Hash":"$FETCH_PLAYLIST_HASH"}}"""
+        val url = PARTNER_API.toHttpUrl().newBuilder()
+            .addQueryParameter("operationName", "fetchPlaylist")
+            .addQueryParameter("variables", variables)
+            .addQueryParameter("extensions", extensions)
+            .build()
+
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("User-Agent", HttpClients.BROWSER_UA)
+            .header("app-platform", "WebPlayer")
+            .build()
+
+        val body = HttpClients.okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Spotify GraphQL HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        val root = HttpClients.json.parseToJsonElement(body).jsonObject
+        if (root.containsKey("errors")) {
+            throw IllegalStateException("Spotify GraphQL error")
+        }
+        return root["data"]?.objOrNull()?.get("playlistV2")?.objOrNull()
+            ?: throw IllegalStateException("Spotify playlistV2 manquant")
+    }
+
+    private fun parseGraphQlPlaylistItem(element: JsonElement): ResolvedTrack? {
+        val item = element.objOrNull() ?: return null
+        val iv2 = item["itemV2"]?.objOrNull() ?: return null
+        if (iv2.str("__typename") != "TrackResponseWrapper") return null
+        val track = iv2["data"]?.objOrNull() ?: return null
+
+        val uri = track.str("uri")
+        val trackId = uri.substringAfterLast(":", "")
+        if (trackId.isBlank()) return null
+
+        val name = track.str("name")
+        if (name.isBlank()) return null
+
+        val artists = track["artists"]?.objOrNull()
+            ?.get("items")?.arrayOrNull()
+            ?.mapNotNull { a ->
+                a.objOrNull()?.get("profile")?.objOrNull()?.str("name")?.takeIf(String::isNotBlank)
+            }.orEmpty()
+        val artistJoined = artists.joinToString(", ").ifBlank { "Artiste inconnu" }
+
+        val album = track["albumOfTrack"]?.objOrNull()
+        val albumName = album?.str("name").orEmpty()
+        val albumSources = album?.get("coverArt")?.objOrNull()?.get("sources")?.arrayOrNull()
+        val trackOwnCover = largestImageFromArray(albumSources)
+
+        val albumArtist = album?.get("artists")?.objOrNull()
+            ?.get("items")?.arrayOrNull()
+            ?.firstOrNull()?.objOrNull()
+            ?.get("profile")?.objOrNull()
+            ?.str("name")
+            .orEmpty()
+            .ifBlank { artists.firstOrNull() ?: artistJoined }
+
+        val durationMs = track["trackDuration"]?.objOrNull()?.long("totalMilliseconds") ?: 0L
+        val ratingLabel = track["contentRating"]?.objOrNull()?.str("label").orEmpty()
+        val year = extractAlbumGraphQlYear(album)
+
+        return ResolvedTrack(
+            id = "spotify:$trackId",
+            source = "spotify",
+            title = name,
+            artist = artistJoined,
+            artists = artists.ifEmpty { listOf(artistJoined) },
+            album = albumName.ifBlank { name },
+            albumArtist = albumArtist,
+            durationSec = (durationMs / 1000L).toInt(),
+            trackNumber = track.int("trackNumber") ?: 0,
+            releaseYear = year,
+            coverUrl = trackOwnCover,
+            explicit = ratingLabel.equals("EXPLICIT", ignoreCase = true),
+            sourceUrl = "https://open.spotify.com/track/$trackId"
+        )
+    }
+
+    private fun extractAlbumGraphQlYear(album: JsonObject?): String {
+        if (album == null) return ""
+        val dateObj = album["date"]?.objOrNull() ?: album["releaseDate"]?.objOrNull()
+        if (dateObj != null) {
+            val y = dateObj.int("year")
+            if (y != null && y in 1900..2100) return y.toString()
+            val iso = dateObj.str("isoString")
+            if (iso.length >= 4) return iso.take(4)
+        }
+        return ""
+    }
+
+    private fun extractAccessToken(payload: JsonObject): String? =
+        payload["props"]?.objOrNull()
+            ?.get("pageProps")?.objOrNull()
+            ?.get("state")?.objOrNull()
+            ?.get("settings")?.objOrNull()
+            ?.get("session")?.objOrNull()
+            ?.str("accessToken")
+            ?.takeIf { it.isNotBlank() }
 
     private fun expandShortUrl(shortUrl: String): String {
         val match = SPOTIFY_SHORT_REGEX.find(shortUrl)?.value ?: return shortUrl
@@ -221,7 +557,7 @@ object SpotifyResolver {
         }.getOrDefault(shortUrl)
     }
 
-    private fun fetchEmbedEntity(kind: String, id: String): JsonObject {
+    private fun fetchEmbedPayload(kind: String, id: String): JsonObject {
         val url = "https://open.spotify.com/embed/$kind/$id"
         val req = Request.Builder()
             .url(url)
@@ -236,17 +572,26 @@ object SpotifyResolver {
         }
         val jsonText = NEXT_DATA_REGEX.find(html)?.groupValues?.get(1)
             ?: throw IllegalStateException("Données Spotify Embed introuvables")
-        val root = HttpClients.json.parseToJsonElement(jsonText).jsonObject
+        return HttpClients.json.parseToJsonElement(jsonText).jsonObject
+    }
+
+    private fun extractEntityFromPayload(root: JsonObject): JsonObject {
         val pageProps = root["props"]?.objOrNull()?.get("pageProps")?.objOrNull()
             ?: throw IllegalStateException("Structure Spotify inattendue")
-
         return pageProps["state"]?.objOrNull()?.get("data")?.objOrNull()?.get("entity")?.objOrNull()
             ?: pageProps["entity"]?.objOrNull()
             ?: pageProps["data"]?.objOrNull()?.get("entity")?.objOrNull()
             ?: throw IllegalStateException("Entité Spotify introuvable")
     }
 
-    private fun fetchTrackAlbumMetadata(trackId: String): Triple<String, Int, String> = runCatching {
+    private data class TrackAlbumOgInfo(
+        val albumName: String,
+        val albumArtist: String,
+        val trackNumber: Int,
+        val year: String
+    )
+
+    private fun fetchTrackAlbumMetadata(trackId: String): TrackAlbumOgInfo = runCatching {
         val req = Request.Builder()
             .url("https://open.spotify.com/track/$trackId")
             .header("User-Agent", "Mozilla/5.0")
@@ -254,69 +599,97 @@ object SpotifyResolver {
         val html = HttpClients.okHttp.newCall(req).execute().use { it.body?.string().orEmpty() }
         val albumId = OG_ALBUM_REGEX.find(html)?.groupValues?.get(1).orEmpty()
         val trackNum = OG_ALBUM_TRACK_REGEX.find(html)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val releaseRaw = OG_RELEASE_DATE_REGEX.find(html)?.groupValues?.get(1).orEmpty()
-        var albumTitle = ""
-        var year = releaseRaw.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+        val relDate = OG_RELEASE_DATE_REGEX.find(html)?.groupValues?.get(1).orEmpty()
+        val year = relDate.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
 
         if (albumId.isNotBlank()) {
-            runCatching {
-                val albumEntity = fetchEmbedEntity("album", albumId)
-                albumTitle = albumEntity.str("title").ifBlank { albumEntity.str("name") }
-                if (year.isBlank()) year = extractYear(albumEntity)
+            val albumEntity = extractEntityFromPayload(fetchEmbedPayload("album", albumId))
+            val albumTitle = albumEntity.str("title").ifBlank { albumEntity.str("name") }
+            val albumArtist = extractArtists(albumEntity).firstOrNull()
+                ?: albumEntity.str("subtitle")
+            val albumYear = year.ifBlank { extractYear(albumEntity) }
+            TrackAlbumOgInfo(albumTitle, albumArtist, trackNum, albumYear)
+        } else {
+            TrackAlbumOgInfo("", "", trackNum, year)
+        }
+    }.getOrDefault(TrackAlbumOgInfo("", "", 0, ""))
+
+    private fun fetchAlbumReleaseYearFromOpenPage(albumId: String): String = runCatching {
+        val req = Request.Builder()
+            .url("https://open.spotify.com/album/$albumId")
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        val html = HttpClients.okHttp.newCall(req).execute().use { it.body?.string().orEmpty() }
+        val relDate = OG_RELEASE_DATE_REGEX.find(html)?.groupValues?.get(1).orEmpty()
+        relDate.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
+    }.getOrDefault("")
+
+    private fun largestImageFromArray(arr: JsonArray?): String {
+        if (arr == null || arr.isEmpty()) return ""
+        var bestUrl = ""
+        var bestWidth = -1
+        for (item in arr) {
+            val obj = item.objOrNull() ?: continue
+            val url = obj.str("url")
+            if (url.isBlank()) continue
+            val w = obj.int("width") ?: obj.int("maxWidth") ?: 0
+            if (w > bestWidth) {
+                bestWidth = w
+                bestUrl = url
             }
         }
-        Triple(albumTitle, trackNum, year)
-    }.getOrDefault(Triple("", 0, ""))
+        return upgradeCoverUrl(bestUrl)
+    }
 
     private fun extractCoverUrl(entity: JsonObject): String {
-        val candidates = mutableListOf<JsonObject>()
-        entity["coverArt"]?.objOrNull()?.get("sources")?.arrayOrNull()?.forEach {
-            it.objOrNull()?.let(candidates::add)
+        val candidates = listOfNotNull(
+            entity["visualIdentity"]?.objOrNull()?.get("image")?.arrayOrNull(),
+            entity["coverArt"]?.objOrNull()?.get("sources")?.arrayOrNull(),
+            entity["images"]?.arrayOrNull(),
+            entity["albumOfTrack"]?.objOrNull()?.get("coverArt")?.objOrNull()?.get("sources")?.arrayOrNull()
+        )
+        for (arr in candidates) {
+            val found = largestImageFromArray(arr)
+            if (found.isNotBlank()) return found
         }
-        entity["visualIdentity"]?.objOrNull()?.get("image")?.arrayOrNull()?.forEach {
-            it.objOrNull()?.let(candidates::add)
-        }
-        entity["album"]?.objOrNull()?.get("images")?.arrayOrNull()?.forEach {
-            it.objOrNull()?.let(candidates::add)
-        }
-        val best = candidates.maxByOrNull {
-            it.int("width") ?: it.int("maxWidth") ?: 0
-        }?.str("url").orEmpty()
-        return upgradeCoverUrl(best)
+        return ""
     }
 
     private fun extractArtists(entity: JsonObject): List<String> {
-        val list = mutableListOf<String>()
+        val result = mutableListOf<String>()
         entity["artists"]?.arrayOrNull()?.forEach { el ->
-            val name = el.objOrNull()?.str("name")
-                ?: runCatching { el.jsonPrimitive.content }.getOrNull()
-            if (!name.isNullOrBlank()) list.add(name.replace("\u00A0", " ").trim())
+            val obj = el.objOrNull()
+            val name = obj?.str("name")
+                ?: obj?.get("profile")?.objOrNull()?.str("name")
+                ?: ""
+            if (name.isNotBlank()) result.add(name)
         }
-        if (list.isNotEmpty()) return list
-        val subtitle = entity.str("subtitle").replace("\u00A0", " ").trim()
-        if (subtitle.isNotBlank()) {
-            return subtitle.split(",")
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
+        if (result.isEmpty()) {
+            entity["artists"]?.objOrNull()?.get("items")?.arrayOrNull()?.forEach { el ->
+                val name = el.objOrNull()?.get("profile")?.objOrNull()?.str("name").orEmpty()
+                if (name.isNotBlank()) result.add(name)
+            }
         }
-        return emptyList()
+        return result.distinct()
     }
 
     private fun extractYear(entity: JsonObject): String {
         val rel = entity["releaseDate"]
-        val iso = rel?.objOrNull()?.str("isoString")
-            ?: runCatching { rel?.jsonPrimitive?.content }.getOrNull().orEmpty()
-        val yearFromIso = iso.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
-        if (yearFromIso != null) return yearFromIso
-        val yearInt = rel?.objOrNull()?.int("year")
-        if (yearInt != null && yearInt in 1000..9999) return yearInt.toString()
-        return ""
+        val raw = when (rel) {
+            is JsonObject -> rel.str("isoString").ifBlank { rel.int("year")?.toString().orEmpty() }
+            else -> entity.str("releaseDate").ifBlank { entity.str("release_date") }
+        }
+        return raw.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }.orEmpty()
     }
 
     private fun JsonElement.objOrNull(): JsonObject? = this as? JsonObject
     private fun JsonElement.arrayOrNull(): JsonArray? = this as? JsonArray
+
     private fun JsonObject.str(key: String): String =
-        runCatching { this[key]?.jsonPrimitive?.content.orEmpty() }.getOrDefault("")
+        runCatching {
+            val p = this[key]?.jsonPrimitive ?: return ""
+            p.content.takeUnless { it == "null" }.orEmpty()
+        }.getOrDefault("")
 
     private fun JsonObject.int(key: String): Int? =
         runCatching { this[key]?.jsonPrimitive?.intOrNull }.getOrNull()

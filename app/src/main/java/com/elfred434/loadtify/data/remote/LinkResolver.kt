@@ -67,12 +67,12 @@ object LinkResolver {
                     addOption("--flat-playlist")
                     addOption("--dump-json")
                     addOption("--no-check-certificates")
-                    addOption("--playlist-end", 100)
+                    addOption("--playlist-end", 150)
                     if (cacheDir != null) addOption("--cache-dir", cacheDir.absolutePath)
                 }
                 val resp = YoutubeDL.getInstance().execute(req)
                 val lines = resp.out.lineSequence().filter { it.trim().startsWith("{") }.toList()
-                var playlistTitle = "Playlist YouTube"
+                var playlistTitle = "Playlist YouTube Music"
                 val tracks = lines.mapIndexedNotNull { idx, line ->
                     val obj = runCatching {
                         HttpClients.json.parseToJsonElement(line).jsonObject
@@ -96,10 +96,12 @@ object LinkResolver {
                         source = "youtube",
                         title = title,
                         artist = uploader,
-                        album = playlistTitle,
+                        // Leave album blank on playlist items so DownloadEngine resolves
+                        // each song's genuine single/album release & square artwork!
+                        album = "",
                         albumArtist = uploader,
                         durationSec = dur,
-                        trackNumber = idx + 1,
+                        trackNumber = 0,
                         coverUrl = thumb,
                         directMediaUrl = webpage,
                         sourceUrl = webpage
@@ -108,9 +110,10 @@ object LinkResolver {
                 ResolvedCollection(
                     kind = "playlist",
                     title = playlistTitle,
-                    subtitle = "${tracks.size} pistes",
+                    subtitle = "YouTube Music",
                     coverUrl = tracks.firstOrNull()?.coverUrl.orEmpty(),
                     source = "YouTube",
+                    sourceUrl = url,
                     tracks = tracks
                 )
             } else {
@@ -149,7 +152,7 @@ object LinkResolver {
                     source = sourceLabel.lowercase(),
                     title = rawTitle,
                     artist = cleanArtist,
-                    album = info.str("album").trim().ifBlank { rawTitle },
+                    album = info.str("album").trim(),
                     albumArtist = cleanArtist,
                     durationSec = info.int("duration") ?: 0,
                     releaseYear = info.str("upload_date").take(4),
@@ -163,6 +166,7 @@ object LinkResolver {
                     subtitle = track.artist,
                     coverUrl = thumb,
                     source = sourceLabel,
+                    sourceUrl = url,
                     releaseYear = track.releaseYear,
                     tracks = listOf(track)
                 )

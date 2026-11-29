@@ -3,7 +3,6 @@ package com.elfred434.loadtify.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,36 +18,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -61,72 +55,76 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.data.local.DownloadStatus
 import com.elfred434.loadtify.data.local.DownloadTaskEntity
+import com.elfred434.loadtify.data.local.PlaylistWithTracks
 import com.elfred434.loadtify.data.local.TrackEntity
-import com.elfred434.loadtify.model.ResolvedCollection
+import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.model.ResolvedTrack
-import com.elfred434.loadtify.ui.UpdateUiState
-import com.elfred434.loadtify.ui.components.AnimatedEqualizerBars
+import com.elfred434.loadtify.player.PlayerUiState
 import com.elfred434.loadtify.ui.components.CoverArtwork
+import com.elfred434.loadtify.ui.components.DowntifyMediaTile
 import com.elfred434.loadtify.ui.components.ResolvedTrackRow
 import com.elfred434.loadtify.ui.components.SourceBrandBadge
 import com.elfred434.loadtify.ui.components.formatDiskSize
 import com.elfred434.loadtify.ui.theme.NocturneAccent
 import com.elfred434.loadtify.ui.theme.NocturneBg
 import com.elfred434.loadtify.ui.theme.NocturneButtonGreen
-import com.elfred434.loadtify.ui.theme.NocturneDanger
 import com.elfred434.loadtify.ui.theme.NocturneFaint
-import com.elfred434.loadtify.ui.theme.NocturneLine2
+import com.elfred434.loadtify.ui.theme.NocturneLine
 import com.elfred434.loadtify.ui.theme.NocturneLine3
 import com.elfred434.loadtify.ui.theme.NocturneMuted
-import com.elfred434.loadtify.ui.theme.NocturneRaised
 import com.elfred434.loadtify.ui.theme.NocturneSurface
+import com.elfred434.loadtify.ui.theme.NocturneSurface2
 import com.elfred434.loadtify.ui.theme.NocturneText
-import com.elfred434.loadtify.ui.theme.NocturneText2
 import java.io.File
 import java.util.Calendar
 
-private fun currentDowntifyGreeting(): String {
-    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    return when (hour) {
-        in 5..11 -> "Bonjour"
-        in 12..17 -> "Bon après-midi"
-        in 18..23 -> "Bonsoir"
-        else -> "Encore debout ?"
-    }
-}
-
+/**
+ * 1:1 port of Downtify's `HomeView.vue`:
+ * - Hero input card (`Bonjour` / `Bon après-midi` / `Bonsoir` / `Encore debout ?`) switching
+ *   between `Rechercher` (opens Search) and `Récupérer` (opens dedicated `LinkScreen`!)
+ * - Live `Téléchargement en cours` card when downloads are active, else `Votre bibliothèque` stats
+ * - `Reprendre l'écoute` shelf + `Ajouts récents` 2-col `DowntifyMediaTile` grid + `Vos playlists`
+ * - 3 Onboarding step cards when library is empty + `Titres populaires`
+ */
 @Composable
 fun HomeScreen(
-    linkInput: String,
-    isResolvingLink: Boolean,
-    resolvedCollection: ResolvedCollection?,
-    linkError: String?,
-    trendingTracks: List<ResolvedTrack>,
-    isLoadingTrending: Boolean,
-    selectedChartGenre: String,
     libraryTracks: List<TrackEntity>,
-    recentTracks: List<TrackEntity>,
-    currentPlayingTrack: TrackEntity?,
-    isPlaying: Boolean,
+    playlists: List<PlaylistWithTracks>,
     downloadTasks: List<DownloadTaskEntity>,
+    chartTracks: List<ResolvedTrack>,
     downloadedKeys: Set<String>,
-    previewPlayingId: String?,
-    updateState: UpdateUiState,
-    onLinkInputChange: (String) -> Unit,
-    onSubmitInput: (String) -> Unit,
-    onDismissResolved: () -> Unit,
-    onDownloadSingle: (ResolvedTrack) -> Unit,
-    onDownloadAllResolved: (ResolvedCollection) -> Unit,
-    onTogglePreview: (ResolvedTrack) -> Unit,
-    onPlayLibraryTrack: (TrackEntity, List<TrackEntity>) -> Unit,
-    onSelectChartGenre: (String) -> Unit,
-    onRefreshTrending: () -> Unit,
-    onOpenLibrary: () -> Unit,
-    onOpenQueue: () -> Unit,
-    onInstallUpdate: () -> Unit
+    playerState: PlayerUiState,
+    onSubmitQueryOrLink: (String) -> Unit,
+    onPlayLibraryTrack: (List<TrackEntity>, Int) -> Unit,
+    onDownloadTrack: (ResolvedTrack) -> Unit,
+    onPreviewTrack: (ResolvedTrack) -> Unit,
+    onFindSimilar: (ResolvedTrack) -> Unit,
+    onNavigateLibrary: () -> Unit,
+    onNavigateQueue: () -> Unit,
+    onNavigateCharts: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    val greeting = remember { currentDowntifyGreeting() }
+    var heroInput by remember { mutableStateOf("") }
+    val isLink = remember(heroInput) { LinkResolver.looksLikeSupportedLink(heroInput) }
+
+    val greeting = remember {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        when {
+            hour < 5 -> "Encore debout ?"
+            hour < 12 -> "Bonjour"
+            hour < 18 -> "Bon après-midi"
+            else -> "Bonsoir"
+        }
+    }
+
+    val activeTasks = remember(downloadTasks) {
+        downloadTasks.filter {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED
+        }
+    }
+    val taskByKey = remember(downloadTasks) {
+        downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+    }
 
     val albumsCount = remember(libraryTracks) {
         libraryTracks.map { it.album.lowercase().trim() }.distinct().size
@@ -134,575 +132,401 @@ fun HomeScreen(
     val artistsCount = remember(libraryTracks) {
         libraryTracks.map { it.artist.lowercase().trim() }.distinct().size
     }
-    val diskBytes = remember(libraryTracks) {
+    val totalDiskBytes = remember(libraryTracks) {
         libraryTracks.sumOf { runCatching { File(it.filePath).length() }.getOrDefault(0L) }
     }
-
-    val activeTask = remember(downloadTasks) {
-        downloadTasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING }
-            ?: downloadTasks.firstOrNull { it.status == DownloadStatus.QUEUED }
+    val recentPlayed = remember(libraryTracks) {
+        libraryTracks.filter { it.lastPlayedAtMs > 0L }
+            .sortedByDescending { it.lastPlayedAtMs }
+            .take(8)
     }
 
-    val resumeTrack = currentPlayingTrack
-        ?: remember(libraryTracks) {
-            libraryTracks.filter { it.playCount > 0 }.maxByOrNull { it.playCount }
-                ?: libraryTracks.firstOrNull()
-        }
-
-    val availableRelease = updateState.availableRelease
-
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(NocturneBg),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 148.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        modifier = Modifier.fillMaxSize()
     ) {
-        // Optional In-App Update Card
-        if (availableRelease != null) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(NocturneSurface)
-                        .border(1.dp, NocturneAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.SystemUpdate,
-                        contentDescription = null,
-                        tint = NocturneAccent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Mise à jour ${availableRelease.tagName} disponible",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = NocturneText
-                        )
-                        Text(
-                            text = if (updateState.isDownloading) {
-                                "Téléchargement APK… ${updateState.downloadProgress.toInt()}%"
-                            } else {
-                                "Installation directe sans conflit"
-                            },
-                            fontSize = 12.sp,
-                            color = NocturneMuted
-                        )
-                    }
-                    Button(
-                        enabled = !updateState.isDownloading,
-                        onClick = onInstallUpdate,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NocturneButtonGreen,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text("Installer", fontSize = 12.5.sp)
-                    }
-                }
-            }
-        }
-
-        // 1. Greeting Hero Card (1:1 `phones.png` left phone & `home-dark.png`)
+        // 1. Exact Downtify Hero Card (`HomeView.vue` lines 5-90)
         item {
-            val heroShape = RoundedCornerShape(18.dp)
+            val cardShape = RoundedCornerShape(16.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(heroShape)
+                    .clip(cardShape)
                     .background(NocturneSurface)
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                NocturneAccent.copy(alpha = 0.14f),
+                                NocturneAccent.copy(alpha = 0.13f),
                                 Color.Transparent
                             ),
-                            center = Offset(110f, 70f),
-                            radius = 520f
+                            radius = 650f
                         )
                     )
-                    .border(1.dp, NocturneLine2, heroShape)
-                    .padding(18.dp)
+                    .border(1.dp, NocturneLine3, cardShape)
+                    .padding(20.dp)
             ) {
                 Column {
                     Text(
                         text = greeting,
-                        fontSize = 24.sp,
+                        fontSize = 30.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = NocturneText,
-                        letterSpacing = (-0.5).sp
+                        letterSpacing = (-0.6).sp
                     )
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Collez un lien ou recherchez un titre à ajouter à votre bibliothèque.",
-                        fontSize = 13.5.sp,
+                        text = "Collez un lien pour le télécharger, ou cherchez quelque chose de nouveau.",
+                        fontSize = 14.5.sp,
                         color = NocturneMuted,
-                        lineHeight = 19.sp
+                        lineHeight = 20.sp
                     )
 
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(18.dp))
 
-                    // Inner `#0B0C0E` Link/Search Input Box
+                    // Hero Input (`#0B0C0E`)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(NocturneBg)
-                            .border(1.dp, NocturneLine3, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 12.dp),
+                            .border(
+                                width = 1.dp,
+                                color = if (isLink) NocturneAccent.copy(alpha = 0.65f) else NocturneLine3,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Link,
+                            imageVector = if (isLink) Icons.Rounded.Link else Icons.Rounded.Search,
                             contentDescription = null,
-                            tint = NocturneMuted,
-                            modifier = Modifier.size(18.dp)
+                            tint = if (isLink) NocturneAccent else NocturneFaint,
+                            modifier = Modifier.size(19.dp)
                         )
-                        Spacer(Modifier.width(9.dp))
+                        Spacer(Modifier.width(10.dp))
                         Box(modifier = Modifier.weight(1f)) {
-                            if (linkInput.isEmpty()) {
+                            if (heroInput.isEmpty()) {
                                 Text(
-                                    text = "https://open.spotify.com/track/… ou recherch…",
-                                    fontSize = 13.sp,
+                                    text = "Lien Spotify, YouTube Music, ou le nom d’un titre…",
+                                    fontSize = 14.5.sp,
                                     color = NocturneFaint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             BasicTextField(
-                                value = linkInput,
-                                onValueChange = onLinkInputChange,
+                                value = heroInput,
+                                onValueChange = { heroInput = it },
                                 singleLine = true,
-                                textStyle = TextStyle(color = NocturneText, fontSize = 13.5.sp),
+                                textStyle = TextStyle(color = NocturneText, fontSize = 14.5.sp),
                                 cursorBrush = SolidColor(NocturneAccent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                                 keyboardActions = KeyboardActions(
-                                    onGo = { onSubmitInput(linkInput) }
+                                    onSearch = {
+                                        if (heroInput.isNotBlank()) {
+                                            val q = heroInput.trim()
+                                            heroInput = ""
+                                            onSubmitQueryOrLink(q)
+                                        }
+                                    }
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
-                        if (linkInput.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Effacer",
-                                tint = NocturneMuted,
+                        if (heroInput.isNotEmpty()) {
+                            Box(
                                 modifier = Modifier
-                                    .size(17.dp)
-                                    .clickable { onLinkInputChange("") }
-                            )
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { heroInput = "" },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Effacer",
+                                    tint = NocturneFaint,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         } else {
-                            Icon(
-                                imageVector = Icons.Rounded.ContentPaste,
-                                contentDescription = "Coller",
-                                tint = NocturneMuted,
+                            Box(
                                 modifier = Modifier
-                                    .size(17.dp)
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable {
-                                        val clip = clipboard.getText()?.text.orEmpty().trim()
-                                        if (clip.isNotBlank()) {
-                                            onLinkInputChange(clip)
-                                            onSubmitInput(clip)
+                                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                        if (pasted.isNotEmpty()) {
+                                            heroInput = pasted
+                                            if (LinkResolver.looksLikeSupportedLink(pasted)) {
+                                                heroInput = ""
+                                                onSubmitQueryOrLink(pasted)
+                                            }
                                         }
-                                    }
-                            )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ContentPaste,
+                                    contentDescription = "Coller",
+                                    tint = NocturneMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
 
                     Spacer(Modifier.height(10.dp))
 
-                    // Full-width Downtify Emerald CTA Button (`#198C44`)
+                    // Full-width Emerald Action Button (`Rechercher` vs `Récupérer`)
                     Button(
-                        onClick = { onSubmitInput(linkInput) },
-                        enabled = !isResolvingLink,
-                        shape = RoundedCornerShape(10.dp),
+                        onClick = {
+                            if (heroInput.isNotBlank()) {
+                                val q = heroInput.trim()
+                                heroInput = ""
+                                onSubmitQueryOrLink(q)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = NocturneButtonGreen,
-                            contentColor = Color.White,
-                            disabledContainerColor = NocturneButtonGreen.copy(alpha = 0.5f)
+                            contentColor = Color.White
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
+                            .height(52.dp)
                     ) {
-                        if (isResolvingLink) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(17.dp),
-                                strokeWidth = 2.dp,
-                                color = Color.White
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Analyse du lien…", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        } else {
-                            Text(
-                                text = "Rechercher ou télécharger",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp
-                            )
-                        }
-                    }
-
-                    if (linkError != null) {
-                        Spacer(Modifier.height(10.dp))
+                        Icon(
+                            imageVector = if (isLink) Icons.Rounded.ArrowOutward else Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = linkError,
-                            color = NocturneDanger,
-                            fontSize = 12.5.sp
+                            text = if (isLink) "Récupérer" else "Rechercher",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Source Brand Row (`Spotify · YouTube · Deezer · SoundCloud`)
+                    // Source Brand Hints (`Spotify`, `YouTube Music`, `Deezer`, `SoundCloud`)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        BrandLabelItem("spotify", "Spotify")
-                        BrandLabelItem("youtube", "YouTube")
-                        BrandLabelItem("deezer", "Deezer")
-                        BrandLabelItem("soundcloud", "SoundCloud")
+                        BrandHint("spotify", "Spotify")
+                        BrandHint("youtube", "YouTube Music")
+                        BrandHint("deezer", "Deezer")
+                        BrandHint("soundcloud", "SoundCloud")
                     }
                 }
             }
         }
 
-        // Resolved Link Collection Preview (Track / Album / Playlist)
-        if (resolvedCollection != null) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(NocturneSurface)
-                        .border(1.dp, NocturneAccent.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CoverArtwork(
-                            coverUrl = resolvedCollection.coverUrl,
-                            size = 60.dp,
-                            cornerRadius = 10.dp
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = resolvedCollection.kind.uppercase(),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp,
-                                color = NocturneAccent
-                            )
-                            Text(
-                                text = resolvedCollection.title,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = NocturneText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${resolvedCollection.subtitle} · ${resolvedCollection.tracks.size} titre(s)",
-                                fontSize = 12.5.sp,
-                                color = NocturneMuted
-                            )
-                        }
-                        IconButton(onClick = onDismissResolved) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Fermer", tint = NocturneMuted)
-                        }
-                    }
-
-                    Button(
-                        onClick = { onDownloadAllResolved(resolvedCollection) },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = NocturneButtonGreen,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (resolvedCollection.tracks.size == 1) {
-                                "Télécharger le titre"
-                            } else {
-                                "Tout télécharger (${resolvedCollection.tracks.size} titres)"
-                            },
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    resolvedCollection.tracks.take(15).forEach { track ->
-                        ResolvedTrackRow(
-                            track = track,
-                            isDownloaded = downloadedKeys.contains(track.contentKey),
-                            isPreviewPlaying = previewPlayingId == track.id,
-                            onPreviewToggle = { onTogglePreview(track) },
-                            onDownload = { onDownloadSingle(track) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Live Active Download Card (`Téléchargements` widget from `home-dark.png`)
-        if (activeTask != null) {
-            item {
-                val frac = (activeTask.progress / 100f).coerceIn(0.04f, 1f)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(NocturneSurface)
-                        .border(1.dp, NocturneLine2, RoundedCornerShape(16.dp))
-                        .clickable(onClick = onOpenQueue)
-                        .padding(14.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Téléchargements",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = NocturneText
-                        )
-                        Text(
-                            text = "File →",
-                            fontSize = 12.sp,
-                            color = NocturneAccent,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CoverArtwork(coverUrl = activeTask.coverUrl, size = 42.dp, cornerRadius = 8.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeTask.title,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = NocturneText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${activeTask.artist} · ${activeTask.progress.toInt()}%",
-                                fontSize = 12.sp,
-                                color = NocturneMuted,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { frac },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp)),
-                        color = NocturneAccent,
-                        trackColor = NocturneRaised
-                    )
-                }
-            }
-        }
-
-        // 2. `Votre bibliothèque` 2x2 Metrics Card (1:1 `phones.png` left phone!)
+        // 2. Second Card (`HomeView.vue` lines 93-152):
+        // Live `Téléchargement en cours` when downloads are active, else `Votre bibliothèque` stats!
         item {
+            val shape = RoundedCornerShape(16.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(shape)
                     .background(NocturneSurface)
-                    .border(1.dp, NocturneLine2, RoundedCornerShape(18.dp))
-                    .clickable(onClick = onOpenLibrary)
-                    .padding(18.dp)
+                    .border(1.dp, NocturneLine3, shape)
+                    .padding(20.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Votre bibliothèque",
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = NocturneText
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = null,
-                        tint = NocturneMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    LibraryMetricCell(
-                        value = libraryTracks.size.toString(),
-                        label = "Titres",
-                        modifier = Modifier.weight(1f)
-                    )
-                    LibraryMetricCell(
-                        value = albumsCount.toString(),
-                        label = "Albums",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-                HorizontalDivider(color = NocturneLine2, thickness = 1.dp)
-                Spacer(Modifier.height(14.dp))
-
-                Row(modifier = Modifier.fillMaxWidth()) {
-                    LibraryMetricCell(
-                        value = artistsCount.toString(),
-                        label = "Artistes",
-                        modifier = Modifier.weight(1f)
-                    )
-                    LibraryMetricCell(
-                        value = formatDiskSize(diskBytes),
-                        label = "Sur le disque",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // 3. `Reprendre l'écoute` Card (`home-dark.png`)
-        if (resumeTrack != null) {
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(NocturneSurface)
-                        .border(1.dp, NocturneLine2, RoundedCornerShape(18.dp))
-                        .clickable { onPlayLibraryTrack(resumeTrack, libraryTracks) }
-                        .padding(16.dp)
-                ) {
-                    Text(
-                        text = "Reprendre l'écoute",
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = NocturneText
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CoverArtwork(
-                            coverPath = resumeTrack.coverPath,
-                            coverUrl = resumeTrack.coverUrl,
-                            size = 52.dp,
-                            cornerRadius = 10.dp
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = resumeTrack.title,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = NocturneText,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${resumeTrack.artist} · ${resumeTrack.album}",
-                                fontSize = 12.5.sp,
-                                color = NocturneMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (currentPlayingTrack?.id == resumeTrack.id && isPlaying) {
-                            AnimatedEqualizerBars(isPlaying = true)
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(NocturneRaised),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Lire",
-                                    tint = NocturneText,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. `Ajouts récents` Horizontal Shelf (`home-dark.png`)
-        if (recentTracks.isNotEmpty()) {
-            item {
-                Column {
+                if (activeTasks.isNotEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Ajouts récents",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = "Téléchargement en cours",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = NocturneText
                         )
-                        TextButton(onClick = onOpenLibrary) {
-                            Text("Tout voir →", color = NocturneMuted, fontSize = 12.5.sp)
-                        }
+                        Text(
+                            text = "Ouvrir la file",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = NocturneAccent,
+                            modifier = Modifier.clickable(onClick = onNavigateQueue)
+                        )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(recentTracks, key = { it.id }) { track ->
-                            Column(
-                                modifier = Modifier
-                                    .width(136.dp)
-                                    .clickable { onPlayLibraryTrack(track, recentTracks) }
-                            ) {
-                                CoverArtwork(
-                                    coverPath = track.coverPath,
-                                    coverUrl = track.coverUrl,
-                                    size = 136.dp,
-                                    cornerRadius = 12.dp
-                                )
-                                Spacer(Modifier.height(7.dp))
+
+                    Spacer(Modifier.height(14.dp))
+
+                    activeTasks.take(3).forEachIndexed { idx, task ->
+                        if (idx > 0) Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CoverArtwork(
+                                coverUrl = task.coverUrl,
+                                fallbackName = task.album.ifBlank { task.title },
+                                size = 38.dp,
+                                cornerRadius = 7.dp
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = track.title,
-                                    fontSize = 13.5.sp,
+                                    text = task.title,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = NocturneText,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = track.artist,
-                                    fontSize = 12.sp,
+                                    text = task.artist,
+                                    fontSize = 11.5.sp,
                                     color = NocturneMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Spacer(Modifier.height(5.dp))
+                                if (task.status == DownloadStatus.DOWNLOADING && task.progress > 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { (task.progress / 100f).coerceIn(0f, 1f) },
+                                        color = NocturneAccent,
+                                        trackColor = NocturneLine,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        color = NocturneAccent,
+                                        trackColor = NocturneLine,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (task.status == DownloadStatus.DOWNLOADING) "${task.progress.toInt()}%" else "File",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NocturneAccent
+                            )
+                        }
+                    }
+
+                    if (activeTasks.size > 3) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "${activeTasks.size - 3} autres en attente",
+                            fontSize = 12.sp,
+                            color = NocturneMuted
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Votre bibliothèque",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NocturneText
+                        )
+                        Text(
+                            text = "Ouvrir la bibliothèque",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = NocturneAccent,
+                            modifier = Modifier.clickable(onClick = onNavigateLibrary)
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        StatCell(
+                            value = libraryTracks.size.toString(),
+                            label = "Titres",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatCell(
+                            value = albumsCount.toString(),
+                            label = "Albums",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(modifier = Modifier.fillMaxWidth()) {
+                        StatCell(
+                            value = artistsCount.toString(),
+                            label = "Artistes",
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatCell(
+                            value = formatDiskSize(totalDiskBytes),
+                            label = "Sur le disque",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. `Reprendre l'écoute` (`HomeView.vue` line 155)
+        if (recentPlayed.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Reprendre l’écoute",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NocturneText
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(recentPlayed, key = { it.id }) { track ->
+                            val idxInAll = libraryTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                            Row(
+                                modifier = Modifier
+                                    .width(220.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(NocturneSurface)
+                                    .border(1.dp, NocturneLine3, RoundedCornerShape(12.dp))
+                                    .clickable { onPlayLibraryTrack(libraryTracks, idxInAll) }
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CoverArtwork(
+                                    coverPath = track.coverPath,
+                                    coverUrl = track.coverUrl,
+                                    fallbackName = track.album.ifBlank { track.title },
+                                    size = 46.dp,
+                                    cornerRadius = 8.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = NocturneText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = track.artist,
+                                        fontSize = 11.5.sp,
+                                        color = NocturneMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
@@ -710,90 +534,160 @@ fun HomeScreen(
             }
         }
 
-        // 5. `Classements` (`Charts` from `home-dark.png`)
-        item {
-            Column {
+        // 4. `Ajouts récents` (`HomeView.vue` line 183 — 2-col `DowntifyMediaTile` grid!)
+        if (libraryTracks.isNotEmpty()) {
+            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Classements",
+                        text = "Ajouts récents",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         color = NocturneText
                     )
-                    IconButton(onClick = onRefreshTrending) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Actualiser",
-                            tint = NocturneMuted,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
+                    Text(
+                        text = "Voir tout",
+                        fontSize = 13.sp,
+                        color = NocturneAccent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(onClick = onNavigateLibrary)
+                    )
                 }
+            }
 
-                val genres = listOf(
-                    "all" to "Populaires",
-                    "hiphop" to "Hip-Hop / Rap",
-                    "afro" to "Afrobeats",
-                    "pop" to "Pop & Hits"
-                )
+            items(libraryTracks.take(6).chunked(2)) { pair ->
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    genres.forEach { (key, label) ->
-                        val active = selectedChartGenre == key
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (active) NocturneAccent.copy(alpha = 0.16f)
-                                    else NocturneSurface
-                                )
-                                .border(
-                                    1.dp,
-                                    if (active) NocturneAccent.copy(alpha = 0.6f) else NocturneLine2,
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .clickable { onSelectChartGenre(key) }
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) NocturneAccent else NocturneText2
+                    pair.forEach { track ->
+                        val idxInAll = libraryTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+                        Box(modifier = Modifier.weight(1f)) {
+                            DowntifyMediaTile(
+                                title = track.title,
+                                subtitle = track.artist,
+                                coverPath = track.coverPath,
+                                coverUrl = track.coverUrl,
+                                isPlaying = playerState.currentTrack?.id == track.id && playerState.isPlaying,
+                                onClick = { onPlayLibraryTrack(libraryTracks, idxInAll) },
+                                onPlayClick = { onPlayLibraryTrack(libraryTracks, idxInAll) }
                             )
                         }
                     }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        } else {
+            // 3 Onboarding Step Cards when library is empty (`HomeView.vue` lines 253-283)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OnboardingStepCard(
+                        num = "1",
+                        icon = Icons.Rounded.Search,
+                        title = "Trouvez de la musique",
+                        body = "Collez un lien Spotify ou YouTube Music, ou cherchez n’importe quel titre, album ou artiste."
+                    )
+                    OnboardingStepCard(
+                        num = "2",
+                        icon = Icons.Rounded.Download,
+                        title = "Téléchargez-la",
+                        body = "Chaque titre est enregistré avec sa vraie pochette d'album, ses tags et ses paroles synchronisées."
+                    )
+                    OnboardingStepCard(
+                        num = "3",
+                        icon = Icons.Rounded.MusicNote,
+                        title = "Écoutez partout",
+                        body = "Profitez de votre musique hors ligne avec le mode karaoké et le lecteur complet."
+                    )
                 }
             }
         }
 
-        if (isLoadingTrending && trendingTracks.isEmpty()) {
+        // 5. `Vos playlists` with 2x2 Mosaic (`HomeView.vue` line 218)
+        if (playlists.isNotEmpty()) {
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(28.dp),
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CircularProgressIndicator(color = NocturneAccent, strokeWidth = 2.5.dp)
+                    Text(
+                        text = "Vos playlists",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NocturneText
+                    )
+                    Text(
+                        text = "Ouvrir la bibliothèque",
+                        fontSize = 13.sp,
+                        color = NocturneAccent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(onClick = onNavigateLibrary)
+                    )
                 }
             }
-        } else {
-            items(trendingTracks, key = { "${it.source}_${it.id}" }) { track ->
+
+            items(playlists.take(4).chunked(2)) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    pair.forEach { pl ->
+                        val mosaic = pl.tracks.map { it.coverPath.ifBlank { it.coverUrl } }.filter { it.isNotBlank() }
+                        Box(modifier = Modifier.weight(1f)) {
+                            DowntifyMediaTile(
+                                title = pl.playlist.name,
+                                subtitle = "${pl.tracks.size} titres",
+                                mosaicCovers = mosaic,
+                                onClick = onNavigateLibrary,
+                                onPlayClick = if (pl.tracks.isNotEmpty()) {
+                                    { onPlayLibraryTrack(pl.tracks, 0) }
+                                } else null
+                            )
+                        }
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+
+        // 6. `Titres populaires` (`Charts`)
+        if (chartTracks.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Titres populaires",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NocturneText
+                    )
+                    Text(
+                        text = "Classements",
+                        fontSize = 13.sp,
+                        color = NocturneAccent,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable(onClick = onNavigateCharts)
+                    )
+                }
+            }
+
+            items(chartTracks.take(10), key = { "${it.id}_${it.title}" }) { track ->
+                val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
                 ResolvedTrackRow(
                     track = track,
-                    isDownloaded = downloadedKeys.contains(track.contentKey),
-                    isPreviewPlaying = previewPlayingId == track.id,
-                    onPreviewToggle = { onTogglePreview(track) },
-                    onDownload = { onDownloadSingle(track) }
+                    isDownloaded = downloadedKeys.contains(key),
+                    activeTask = taskByKey[key],
+                    isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
+                    onPreviewToggle = { onPreviewTrack(track) },
+                    onFindSimilar = onFindSimilar,
+                    onDownload = { onDownloadTrack(track) }
                 )
             }
         }
@@ -801,33 +695,81 @@ fun HomeScreen(
 }
 
 @Composable
-private fun BrandLabelItem(kind: String, name: String) {
+private fun OnboardingStepCard(
+    num: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    body: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(NocturneSurface)
+            .border(1.dp, NocturneLine3, RoundedCornerShape(14.dp))
+            .padding(16.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(NocturneAccent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = NocturneAccent, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "ÉTAPE $num",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp,
+                color = NocturneAccent
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = NocturneText
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = body,
+                fontSize = 12.5.sp,
+                color = NocturneMuted,
+                lineHeight = 18.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrandHint(kind: String, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         SourceBrandBadge(kind = kind)
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(5.dp))
         Text(
-            text = name,
+            text = label,
             fontSize = 12.sp,
-            color = NocturneMuted
+            color = NocturneMuted,
+            fontWeight = FontWeight.Medium
         )
     }
 }
 
 @Composable
-private fun LibraryMetricCell(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier
-) {
+private fun StatCell(value: String, label: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier) {
         Text(
             text = value,
-            fontSize = 23.sp,
+            fontSize = 24.sp,
             fontWeight = FontWeight.Bold,
             color = NocturneText,
             letterSpacing = (-0.5).sp
         )
-        Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             fontSize = 12.sp,
