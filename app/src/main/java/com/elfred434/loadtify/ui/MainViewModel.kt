@@ -154,7 +154,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             if (LinkResolver.looksLikeSupportedLink(input)) {
-                runCatching { LinkResolver.resolveLink(input) }
+                runCatching {
+                    LinkResolver.resolveLink(
+                        rawInput = input,
+                        cacheDir = downloadEngine.ytdlpCacheDir,
+                        ensureYtDlpReady = downloadEngine::ensureInitialized
+                    )
+                }
                     .onSuccess { collection ->
                         _exploreState.update {
                             it.copy(
@@ -222,6 +228,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelDownload(taskId: String) = downloadEngine.cancelTask(taskId)
     fun retryDownload(taskId: String) = downloadEngine.retryTask(taskId)
+    fun retryAllFailedDownloads() = downloadEngine.retryAllFailed()
 
     fun clearFinishedDownloads() {
         viewModelScope.launch {

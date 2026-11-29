@@ -45,8 +45,16 @@ fun QueueScreen(
     tasks: List<DownloadTaskEntity>,
     onCancel: (String) -> Unit,
     onRetry: (String) -> Unit,
+    onRetryAllFailed: () -> Unit,
     onClearFinished: () -> Unit
 ) {
+    val hasFailed = tasks.any {
+        it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELED
+    }
+    val hasFinished = tasks.any {
+        it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.CANCELED
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -59,13 +67,23 @@ fun QueueScreen(
         ) {
             Text(
                 text = "File de téléchargement",
-                style = MaterialTheme.typography.headlineMedium
+                style = MaterialTheme.typography.headlineMedium,
+                modifier = Modifier.weight(1f)
             )
-            if (tasks.any { it.status == DownloadStatus.COMPLETED || it.status == DownloadStatus.CANCELED }) {
-                TextButton(onClick = onClearFinished) {
-                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Nettoyer")
+            Row {
+                if (hasFailed) {
+                    TextButton(onClick = onRetryAllFailed) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, tint = EmeraldPrimary)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Tout relancer", color = EmeraldPrimary)
+                    }
+                }
+                if (hasFinished) {
+                    TextButton(onClick = onClearFinished) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Nettoyer")
+                    }
                 }
             }
         }
@@ -152,7 +170,7 @@ private fun DownloadTaskCard(
                             DownloadStatus.COMPLETED -> EmeraldPrimary
                             else -> TextSecondary
                         },
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }

@@ -256,6 +256,7 @@ private fun LoadtifyRoot(viewModel: MainViewModel) {
                     tasks = downloadTasks,
                     onCancel = viewModel::cancelDownload,
                     onRetry = viewModel::retryDownload,
+                    onRetryAllFailed = viewModel::retryAllFailedDownloads,
                     onClearFinished = viewModel::clearFinishedDownloads
                 )
             }

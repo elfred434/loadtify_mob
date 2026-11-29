@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 
 /**
  * Unified resolver that handles:
@@ -17,7 +18,6 @@ import kotlinx.serialization.json.jsonPrimitive
  * - Deezer links (track, album, playlist, artist, short links)
  * - YouTube / YouTube Music / SoundCloud links (single & playlists via yt-dlp)
  * - Shared text containing an embedded URL
- * - Free-text search queries
  */
 object LinkResolver {
 
@@ -40,26 +40,35 @@ object LinkResolver {
             DIRECT_MEDIA_HOST_REGEX.matches(url)
     }
 
-    suspend fun resolveLink(rawInput: String): ResolvedCollection {
+    suspend fun resolveLink(
+        rawInput: String,
+        cacheDir: File? = null,
+        ensureYtDlpReady: suspend () -> Unit = {}
+    ): ResolvedCollection {
         val url = extractUrlOrNull(rawInput)
             ?: throw IllegalArgumentException("Aucune URL valide trouvée")
 
         return when {
             SpotifyResolver.isSpotifyUrl(url) -> SpotifyResolver.resolve(url)
             DeezerApi.isDeezerUrl(url) -> DeezerApi.resolveUrl(url)
-            DIRECT_MEDIA_HOST_REGEX.matches(url) -> resolveWithYtDlp(url)
+            DIRECT_MEDIA_HOST_REGEX.matches(url) -> {
+                ensureYtDlpReady()
+                resolveWithYtDlp(url, cacheDir)
+            }
             else -> throw IllegalArgumentException("Plateforme non supportée : $url")
         }
     }
 
-    private suspend fun resolveWithYtDlp(url: String): ResolvedCollection =
+    private suspend fun resolveWithYtDlp(url: String, cacheDir: File?): ResolvedCollection =
         withContext(Dispatchers.IO) {
             val isPlaylist = url.contains("list=") && !url.contains("watch?v=")
             if (isPlaylist) {
                 val req = YoutubeDLRequest(url).apply {
                     addOption("--flat-playlist")
                     addOption("--dump-json")
+                    addOption("--no-check-certificates")
                     addOption("--playlist-end", 100)
+                    if (cacheDir != null) addOption("--cache-dir", cacheDir.absolutePath)
                 }
                 val resp = YoutubeDL.getInstance().execute(req)
                 val lines = resp.out.lineSequence().filter { it.trim().startsWith("{") }.toList()
@@ -108,6 +117,9 @@ object LinkResolver {
                 val req = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
                     addOption("--dump-json")
+                    addOption("--no-check-certificates")
+                    addOption("--remote-components", "ejs:github")
+                    if (cacheDir != null) addOption("--cache-dir", cacheDir.absolutePath)
                 }
                 val resp = YoutubeDL.getInstance().execute(req)
                 val firstJsonLine = resp.out.lineSequence()

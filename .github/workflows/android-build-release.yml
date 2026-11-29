@@ -49,12 +49,21 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="1.1.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "release_tag=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "Computed versionName=${VERSION_NAME}, versionCode=${VERSION_CODE}"
+
+      - name: Refresh embedded yt-dlp binary to latest Nightly
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/res/raw
+          curl -fsSL "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/latest/download/yt-dlp" \
+            -o app/src/main/res/raw/ytdlp
+          python3 app/src/main/res/raw/ytdlp --version
 
       - name: Prepare Release Keystore from GitHub Secrets
         shell: bash
