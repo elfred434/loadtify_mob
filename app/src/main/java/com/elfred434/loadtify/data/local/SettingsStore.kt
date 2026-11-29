@@ -1,0 +1,54 @@
+package com.elfred434.loadtify.data.local
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.elfred434.loadtify.model.AudioFormat
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.dataStore by preferencesDataStore(name = "loadtify_settings")
+
+data class UserSettings(
+    val audioFormat: AudioFormat = AudioFormat.M4A,
+    val autoFetchLyrics: Boolean = true,
+    val exportToPublicMusic: Boolean = true,
+    val autoCheckUpdates: Boolean = true
+)
+
+class SettingsStore(private val context: Context) {
+
+    private object Keys {
+        val AUDIO_FORMAT = stringPreferencesKey("audio_format")
+        val AUTO_LYRICS = booleanPreferencesKey("auto_lyrics")
+        val EXPORT_PUBLIC_MUSIC = booleanPreferencesKey("export_public_music")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+    }
+
+    val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+        UserSettings(
+            audioFormat = AudioFormat.fromId(prefs[Keys.AUDIO_FORMAT]),
+            autoFetchLyrics = prefs[Keys.AUTO_LYRICS] ?: true,
+            exportToPublicMusic = prefs[Keys.EXPORT_PUBLIC_MUSIC] ?: true,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+        )
+    }
+
+    suspend fun setAudioFormat(format: AudioFormat) {
+        context.dataStore.edit { it[Keys.AUDIO_FORMAT] = format.id }
+    }
+
+    suspend fun setAutoFetchLyrics(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_LYRICS] = enabled }
+    }
+
+    suspend fun setExportToPublicMusic(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.EXPORT_PUBLIC_MUSIC] = enabled }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+}

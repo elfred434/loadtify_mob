@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+    <cache-path name="cache_root" path="." />
+    <files-path name="music_library" path="music/" />
+    <files-path name="files_root" path="." />
+    <external-files-path name="external_music" path="." />
+</paths>

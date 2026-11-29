@@ -1,0 +1,154 @@
+package com.elfred434.loadtify.data.remote
+
+import com.elfred434.loadtify.model.ResolvedCollection
+import com.elfred434.loadtify.model.ResolvedTrack
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/**
+ * Unified resolver that handles:
+ * - Spotify links (track, album, playlist, artist, short links)
+ * - Deezer links (track, album, playlist, artist, short links)
+ * - YouTube / YouTube Music / SoundCloud links (single & playlists via yt-dlp)
+ * - Shared text containing an embedded URL
+ * - Free-text search queries
+ */
+object LinkResolver {
+
+    private val URL_EXTRACT_REGEX = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+    private val DIRECT_MEDIA_HOST_REGEX = Regex(
+        """https?://(?:(?:www\.|m\.|music\.)?youtube\.com|youtu\.be|(?:www\.|m\.|on\.)?soundcloud\.com)/.+""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun extractUrlOrNull(input: String): String? {
+        val trimmed = input.trim()
+        if (trimmed.startsWith("spotify:")) return trimmed
+        return URL_EXTRACT_REGEX.find(trimmed)?.value?.trimEnd('.', ',', ')', ']')
+    }
+
+    fun looksLikeSupportedLink(input: String): Boolean {
+        val url = extractUrlOrNull(input) ?: return false
+        return SpotifyResolver.isSpotifyUrl(url) ||
+            DeezerApi.isDeezerUrl(url) ||
+            DIRECT_MEDIA_HOST_REGEX.matches(url)
+    }
+
+    suspend fun resolveLink(rawInput: String): ResolvedCollection {
+        val url = extractUrlOrNull(rawInput)
+            ?: throw IllegalArgumentException("Aucune URL valide trouvée")
+
+        return when {
+            SpotifyResolver.isSpotifyUrl(url) -> SpotifyResolver.resolve(url)
+            DeezerApi.isDeezerUrl(url) -> DeezerApi.resolveUrl(url)
+            DIRECT_MEDIA_HOST_REGEX.matches(url) -> resolveWithYtDlp(url)
+            else -> throw IllegalArgumentException("Plateforme non supportée : $url")
+        }
+    }
+
+    private suspend fun resolveWithYtDlp(url: String): ResolvedCollection =
+        withContext(Dispatchers.IO) {
+            val isPlaylist = url.contains("list=") && !url.contains("watch?v=")
+            if (isPlaylist) {
+                val req = YoutubeDLRequest(url).apply {
+                    addOption("--flat-playlist")
+                    addOption("--dump-json")
+                    addOption("--playlist-end", 100)
+                }
+                val resp = YoutubeDL.getInstance().execute(req)
+                val lines = resp.out.lineSequence().filter { it.trim().startsWith("{") }.toList()
+                var playlistTitle = "Playlist YouTube"
+                val tracks = lines.mapIndexedNotNull { idx, line ->
+                    val obj = runCatching {
+                        HttpClients.json.parseToJsonElement(line).jsonObject
+                    }.getOrNull() ?: return@mapIndexedNotNull null
+                    val pTitle = obj.str("playlist_title")
+                    if (pTitle.isNotBlank()) playlistTitle = pTitle
+                    val vid = obj.str("id")
+                    val title = obj.str("title")
+                    if (title.isBlank()) return@mapIndexedNotNull null
+                    val uploader = obj.str("channel").ifBlank { obj.str("uploader") }
+                        .removeSuffix(" - Topic").ifBlank { "YouTube" }
+                    val dur = obj.int("duration") ?: 0
+                    val webpage = obj.str("url").let { u ->
+                        if (u.startsWith("http")) u else "https://www.youtube.com/watch?v=$vid"
+                    }
+                    val thumb = if (vid.isNotBlank()) {
+                        "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                    } else ""
+                    ResolvedTrack(
+                        id = "yt:${vid.ifBlank { idx.toString() }}",
+                        source = "youtube",
+                        title = title,
+                        artist = uploader,
+                        album = playlistTitle,
+                        albumArtist = uploader,
+                        durationSec = dur,
+                        trackNumber = idx + 1,
+                        coverUrl = thumb,
+                        directMediaUrl = webpage,
+                        sourceUrl = webpage
+                    )
+                }
+                ResolvedCollection(
+                    kind = "playlist",
+                    title = playlistTitle,
+                    subtitle = "${tracks.size} pistes",
+                    coverUrl = tracks.firstOrNull()?.coverUrl.orEmpty(),
+                    source = "YouTube",
+                    tracks = tracks
+                )
+            } else {
+                val req = YoutubeDLRequest(url).apply {
+                    addOption("--no-playlist")
+                }
+                val info = YoutubeDL.getInstance().getInfo(req)
+                val cleanArtist = (info.artist ?: info.uploader ?: "Artiste")
+                    .removeSuffix(" - Topic")
+                    .trim()
+                val rawTitle = (info.track ?: info.title ?: "Titre Audio").trim()
+                val thumb = info.thumbnail.orEmpty()
+                val sourceLabel = if (url.contains("soundcloud", ignoreCase = true)) {
+                    "SoundCloud"
+                } else {
+                    "YouTube"
+                }
+                val track = ResolvedTrack(
+                    id = "${sourceLabel.lowercase()}:${info.id ?: rawTitle.hashCode()}",
+                    source = sourceLabel.lowercase(),
+                    title = rawTitle,
+                    artist = cleanArtist,
+                    album = (info.album ?: rawTitle).trim(),
+                    albumArtist = cleanArtist,
+                    durationSec = info.duration,
+                    releaseYear = info.uploadDate?.take(4).orEmpty(),
+                    coverUrl = thumb,
+                    directMediaUrl = url,
+                    sourceUrl = url
+                )
+                ResolvedCollection(
+                    kind = "track",
+                    title = track.title,
+                    subtitle = track.artist,
+                    coverUrl = thumb,
+                    source = sourceLabel,
+                    releaseYear = track.releaseYear,
+                    tracks = listOf(track)
+                )
+            }
+        }
+
+    private fun JsonObject.str(key: String): String =
+        runCatching {
+            this[key]?.jsonPrimitive?.content?.takeUnless { it == "null" }.orEmpty()
+        }.getOrDefault("")
+
+    private fun JsonObject.int(key: String): Int? =
+        runCatching { this[key]?.jsonPrimitive?.intOrNull }.getOrNull()
+}
