@@ -137,7 +137,12 @@ object SpotifyResolver {
 
         when (kind) {
             "track" -> {
-                val track = buildSingleTrackFromEntity(entity, spotifyId, releaseYear, withAlbumLookup = true)
+                val baseTrack = buildSingleTrackFromEntity(entity, spotifyId, releaseYear, withAlbumLookup = true)
+                val track = if (baseTrack.album.isBlank()) {
+                    AlbumAffiliationResolver.enrichTrackWithParentAlbum(baseTrack)
+                } else {
+                    baseTrack
+                }
                 ResolvedCollection(
                     kind = "track",
                     title = track.title,
@@ -216,7 +221,7 @@ object SpotifyResolver {
                     tracks = rawTracks
                 )
                 val tracks = if (classifiedKind == "track") {
-                    rawTracks.map { it.copy(album = "") }
+                    rawTracks.map { AlbumAffiliationResolver.enrichTrackWithParentAlbum(it.copy(album = "")) }
                 } else {
                     rawTracks
                 }
@@ -325,16 +330,26 @@ object SpotifyResolver {
                             } else {
                                 upgradeCoverUrl(t.coverUrl)
                             }
-                            val dz = if (oembedCover.isBlank() || t.album.isBlank()) {
-                                DeezerApi.findExactTrackRelease(t.artist, t.title)
+                            val affiliation = if (oembedCover.isBlank() || t.album.isBlank()) {
+                                AlbumAffiliationResolver.resolve(t.artist, t.title)
                             } else null
 
+                            val verifiedParentAlbum = when {
+                                affiliation != null && affiliation.isGenuineAlbum -> affiliation.albumName
+                                t.album.isNotBlank() &&
+                                    !ReleaseClassifier.isSingleTitleMarker(t.album) &&
+                                    ReleaseClassifier.baseSongKey(t.album) != ReleaseClassifier.baseSongKey(t.title) -> t.album
+                                else -> ""
+                            }
+
                             t.copy(
-                                coverUrl = oembedCover.ifBlank { dz?.coverUrl.orEmpty() },
-                                album = t.album.ifBlank { dz?.albumName.orEmpty() },
+                                coverUrl = oembedCover.ifBlank { affiliation?.coverUrl.orEmpty() },
+                                album = verifiedParentAlbum,
                                 albumArtist = if (t.albumArtist.isBlank()) {
-                                    dz?.albumArtist.orEmpty().ifBlank { t.artist }
-                                } else t.albumArtist
+                                    affiliation?.albumArtist.orEmpty().ifBlank { t.artist }
+                                } else t.albumArtist,
+                                trackNumber = if (t.trackNumber > 0) t.trackNumber else (affiliation?.trackNumber ?: 0),
+                                releaseYear = t.releaseYear.ifBlank { affiliation?.releaseYear.orEmpty() }
                             )
                         }
                     }

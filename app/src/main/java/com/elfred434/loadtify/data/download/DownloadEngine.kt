@@ -18,6 +18,7 @@ import com.elfred434.loadtify.data.local.LibraryDao
 import com.elfred434.loadtify.data.local.PlaylistTrackCrossRef
 import com.elfred434.loadtify.data.local.SettingsStore
 import com.elfred434.loadtify.data.local.TrackEntity
+import com.elfred434.loadtify.data.remote.AlbumAffiliationResolver
 import com.elfred434.loadtify.data.remote.DeezerApi
 import com.elfred434.loadtify.data.remote.HttpClients
 import com.elfred434.loadtify.data.remote.ItunesCoverClient
@@ -110,6 +111,8 @@ class DownloadEngine(
             // Repair any tracks from older versions that still carry a playlist cover
             delay(1500)
             repairExistingPlaylistCoversIfNeeded()
+            // Automatically affiliate & classify already-downloaded songs into their real parent albums
+            backfillExistingTrackAlbumsIfNeeded()
             // Non-intrusive yt-dlp update check only once per 48h when idle
             maybeUpdateYtDlpWhenIdle()
         }
@@ -249,13 +252,20 @@ class DownloadEngine(
                         PlaylistTrackCrossRef(playlistId = targetPlaylistId, trackId = existing.id)
                     )
                 }
-                if (releaseCategory == ReleaseClassifier.CATEGORY_ALBUM &&
-                    existing.releaseCategory != ReleaseClassifier.CATEGORY_ALBUM
+                val candidateAlbum = track.album.trim().takeUnless {
+                    ReleaseClassifier.isSingleTitleMarker(it) ||
+                        (releaseCategory != ReleaseClassifier.CATEGORY_ALBUM &&
+                            ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title))
+                }.orEmpty()
+                if (candidateAlbum.isNotBlank() &&
+                    (existing.album.isBlank() || existing.releaseCategory != ReleaseClassifier.CATEGORY_ALBUM)
                 ) {
                     dao.upsertTrack(
                         existing.copy(
-                            album = track.album.ifBlank { existing.album },
-                            albumArtist = track.albumArtist.ifBlank { existing.albumArtist },
+                            album = candidateAlbum,
+                            albumArtist = track.albumArtist.ifBlank { existing.albumArtist.ifBlank { existing.artist } },
+                            trackNumber = if (track.trackNumber > 0) track.trackNumber else existing.trackNumber,
+                            releaseYear = existing.releaseYear.ifBlank { track.releaseYear },
                             releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
                         )
                     )
@@ -389,7 +399,8 @@ class DownloadEngine(
         val albumName: String,
         val albumArtist: String,
         val trackNumber: Int,
-        val releaseYear: String
+        val releaseYear: String,
+        val isGenuineAlbum: Boolean
     )
 
     private suspend fun executeTask(task: DownloadTaskEntity) = coroutineScope {
@@ -476,14 +487,17 @@ class DownloadEngine(
                 .ifBlank { trackId }
             val finalFile = File(tracksDir, "${safeFileBase}_${trackId.take(6)}.${format.extension}")
 
-            // Only retain an album name when it represents an actual multi-song album, never a self-titled Single!
-            val resolvedAlbum = if (task.releaseCategory == ReleaseClassifier.CATEGORY_ALBUM) {
+            // Retain & classify into parent album whenever verified (`isGenuineAlbum == true`),
+            // while keeping standalone singles (`isGenuineAlbum == false`) clean as `CATEGORY_SINGLE`.
+            val resolvedAlbum = if (artwork.isGenuineAlbum) {
                 artwork.albumName.trim()
             } else {
-                artwork.albumName.trim().takeUnless {
-                    ReleaseClassifier.isSingleTitleMarker(it) ||
-                        ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(task.title)
-                }.orEmpty()
+                ""
+            }
+            val finalReleaseCategory = if (artwork.isGenuineAlbum && resolvedAlbum.isNotBlank()) {
+                ReleaseClassifier.CATEGORY_ALBUM
+            } else {
+                ReleaseClassifier.CATEGORY_SINGLE
             }
             val resolvedAlbumArtist = artwork.albumArtist.ifBlank { task.artist }
             val resolvedTrackNum = artwork.trackNumber
@@ -542,7 +556,7 @@ class DownloadEngine(
                 syncedLyrics = lyrics.synced,
                 plainLyrics = lyrics.plain,
                 sourceUrl = task.sourceUrl,
-                releaseCategory = task.releaseCategory.ifBlank { ReleaseClassifier.CATEGORY_SINGLE }
+                releaseCategory = finalReleaseCategory
             )
             dao.upsertTrack(savedTrack)
 
@@ -586,7 +600,7 @@ class DownloadEngine(
     }
 
     /**
-     * Resolves ONLY genuine individual release cover art & album metadata for `task`
+     * Resolves ONLY genuine individual release cover art & true parent studio album metadata for `task`,
      * and writes a normalized square JPEG file ready for UI display and FFmpeg embedding.
      */
     private suspend fun resolveAndDownloadTrackArtwork(
@@ -597,10 +611,13 @@ class DownloadEngine(
         var validCoverUrl = task.coverUrl
             .takeUnless { ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(it) }
             .orEmpty()
-        var albumName = task.album
+        var albumName = task.album.trim()
         var albumArtist = task.albumArtist.ifBlank { task.artist }
         var trackNum = task.trackNumber
         var year = task.releaseYear
+        var isGenuineAlbum = task.releaseCategory == ReleaseClassifier.CATEGORY_ALBUM &&
+            albumName.isNotBlank() &&
+            !ReleaseClassifier.isSingleTitleMarker(albumName)
 
         // Fast Spotify track oEmbed lookup if sourceUrl is a Spotify track and cover is missing
         if (validCoverUrl.isBlank() && task.sourceUrl.contains("spotify.com/track/", ignoreCase = true)) {
@@ -610,42 +627,38 @@ class DownloadEngine(
             }
         }
 
-        // Fast ~300ms Deezer exact track release lookup for 1000x1000 cover + real album name
-        if (validCoverUrl.isBlank() || albumName.isBlank()) {
-            val dz: ReleaseArtworkMatch? = DeezerApi.findExactTrackRelease(task.artist, task.title)
-            if (dz != null) {
-                if (validCoverUrl.isBlank() && dz.coverUrl.isNotBlank()) {
-                    validCoverUrl = dz.coverUrl
+        // Resolve true parent multi-track Album / EP (parallel Deezer + iTunes with memory cache)
+        // whenever not already explicitly downloading a known full album, or when cover is missing.
+        if (!isGenuineAlbum || validCoverUrl.isBlank()) {
+            val aff: ReleaseArtworkMatch? = AlbumAffiliationResolver.resolve(task.artist, task.title)
+            if (aff != null) {
+                if (validCoverUrl.isBlank() && aff.coverUrl.isNotBlank()) {
+                    validCoverUrl = aff.coverUrl
                 }
-                if (albumName.isBlank() && dz.albumName.isNotBlank()) {
-                    albumName = dz.albumName
-                }
-                if (albumArtist.isBlank() && dz.albumArtist.isNotBlank()) {
-                    albumArtist = dz.albumArtist
+                if (!isGenuineAlbum && aff.isGenuineAlbum && aff.albumName.isNotBlank()) {
+                    albumName = aff.albumName
+                    albumArtist = aff.albumArtist.ifBlank { albumArtist }
+                    if (trackNum <= 0 && aff.trackNumber > 0) trackNum = aff.trackNumber
+                    if (year.isBlank() && aff.releaseYear.isNotBlank()) year = aff.releaseYear
+                    isGenuineAlbum = true
+                } else if (year.isBlank() && aff.releaseYear.isNotBlank()) {
+                    year = aff.releaseYear
                 }
             }
         }
 
-        // Fallback to iTunes Search API (1000x1000 Apple Music release artwork)
-        if (validCoverUrl.isBlank() || albumName.isBlank()) {
-            val itunes: ReleaseArtworkMatch? = ItunesCoverClient.findTrackRelease(
-                artist = task.artist,
-                title = task.title
-            )
-            if (itunes != null) {
-                if (validCoverUrl.isBlank() && itunes.coverUrl.isNotBlank()) {
-                    validCoverUrl = itunes.coverUrl
-                }
-                if (albumName.isBlank() && itunes.albumName.isNotBlank()) {
-                    albumName = itunes.albumName
-                }
-                if (trackNum <= 0 && itunes.trackNumber > 0) {
-                    trackNum = itunes.trackNumber
-                }
-                if (year.isBlank() && itunes.releaseYear.isNotBlank()) {
-                    year = itunes.releaseYear
-                }
-            }
+        // Preserve non-self-titled Spotify/Deezer album metadata on playlist tracks even on niche regional releases
+        if (!isGenuineAlbum &&
+            albumName.isNotBlank() &&
+            !ReleaseClassifier.isSingleTitleMarker(albumName) &&
+            ReleaseClassifier.baseSongKey(albumName) != ReleaseClassifier.baseSongKey(task.title) &&
+            !ItunesCoverClient.isCompilationLikeTitle(albumName)
+        ) {
+            isGenuineAlbum = true
+        }
+
+        if (!isGenuineAlbum) {
+            albumName = ""
         }
 
         // Last-resort square YouTube Music album thumbnail (`googleusercontent.com` w1000-h1000)
@@ -668,7 +681,8 @@ class DownloadEngine(
             albumName = albumName,
             albumArtist = albumArtist,
             trackNumber = trackNum,
-            releaseYear = year
+            releaseYear = year,
+            isGenuineAlbum = isGenuineAlbum
         )
     }
 
@@ -922,18 +936,15 @@ class DownloadEngine(
     }
 
     /**
-     * Re-fetches genuine single/album release artwork for an already-downloaded library track
-     * and updates its local cover file + embedded audio tags (`-c:a copy`).
+     * Re-fetches genuine single/album release artwork AND true parent studio album
+     * for an already-downloaded library track, updating both Room classification and embedded audio tags.
      */
     suspend fun repairTrackCoverAndTags(track: TrackEntity): Result<TrackEntity> =
         withContext(Dispatchers.IO) {
             runCatching {
                 ensureInitialized()
-                val dz = DeezerApi.findExactTrackRelease(track.artist, track.title)
-                val release = dz ?: ItunesCoverClient.findTrackRelease(
-                    artist = track.artist,
-                    title = track.title
-                ) ?: throw IllegalStateException("Aucune pochette single/album trouvée pour « ${track.title} »")
+                val release = AlbumAffiliationResolver.resolve(track.artist, track.title)
+                    ?: throw IllegalStateException("Aucune pochette single/album trouvée pour « ${track.title} »")
 
                 if (release.coverUrl.isBlank() || ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(release.coverUrl)) {
                     throw IllegalStateException("Pochette officielle introuvable pour « ${track.title} »")
@@ -951,16 +962,26 @@ class DownloadEngine(
 
                 val audioFile = File(track.filePath)
                 val format = AudioFormat.fromId(track.format)
-                val candidateAlbum = release.albumName.ifBlank { track.album }
-                val updatedAlbum = if (track.releaseCategory == ReleaseClassifier.CATEGORY_ALBUM) {
-                    candidateAlbum
+                val isGenuineAlbum = release.isGenuineAlbum && release.albumName.isNotBlank()
+                val updatedAlbum = if (isGenuineAlbum) {
+                    release.albumName
+                } else if (track.releaseCategory == ReleaseClassifier.CATEGORY_ALBUM &&
+                    track.album.isNotBlank() &&
+                    !ReleaseClassifier.isSingleTitleMarker(track.album) &&
+                    ReleaseClassifier.baseSongKey(track.album) != ReleaseClassifier.baseSongKey(track.title)
+                ) {
+                    track.album
                 } else {
-                    candidateAlbum.takeUnless {
-                        ReleaseClassifier.isSingleTitleMarker(it) ||
-                            ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title)
-                    }.orEmpty()
+                    ""
+                }
+                val updatedCategory = if (updatedAlbum.isNotBlank()) {
+                    ReleaseClassifier.CATEGORY_ALBUM
+                } else {
+                    ReleaseClassifier.CATEGORY_SINGLE
                 }
                 val updatedAlbumArtist = release.albumArtist.ifBlank { track.albumArtist.ifBlank { track.artist } }
+                val updatedTrackNum = if (isGenuineAlbum && release.trackNumber > 0) release.trackNumber else track.trackNumber
+                val updatedYear = release.releaseYear.ifBlank { track.releaseYear }
 
                 if (audioFile.exists() && format != AudioFormat.OPUS) {
                     val tempOut = File(workDir, "retag_${track.id}.${format.extension}")
@@ -978,6 +999,12 @@ class DownloadEngine(
                         "-metadata", "album=$updatedAlbum",
                         "-metadata", "album_artist=$updatedAlbumArtist"
                     )
+                    if (updatedTrackNum > 0) {
+                        args.addAll(listOf("-metadata", "track=$updatedTrackNum"))
+                    }
+                    if (updatedYear.isNotBlank()) {
+                        args.addAll(listOf("-metadata", "date=$updatedYear"))
+                    }
                     if (format == AudioFormat.MP3) {
                         args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
                     } else if (format == AudioFormat.M4A) {
@@ -993,13 +1020,78 @@ class DownloadEngine(
                 val updated = track.copy(
                     album = updatedAlbum,
                     albumArtist = updatedAlbumArtist,
+                    trackNumber = updatedTrackNum,
+                    releaseYear = updatedYear,
                     coverUrl = release.coverUrl,
-                    coverPath = savedCover.absolutePath
+                    coverPath = savedCover.absolutePath,
+                    releaseCategory = updatedCategory
                 )
                 dao.upsertTrack(updated)
                 updated
             }
         }
+
+    /**
+     * Automatically affiliates already-downloaded songs (from `v2.4.x` or earlier) with their
+     * true parent multi-track studio Album / EP (`THE CASTLE NEVER FALLS`, `After Hours`, etc.)
+     * so existing songs immediately organize into `Bibliothèque → Albums` without re-downloading.
+     */
+    private suspend fun backfillExistingTrackAlbumsIfNeeded() = withContext(Dispatchers.IO) {
+        val marker = File(appContext.filesDir, "album_affiliation_v25_done.txt")
+        if (marker.exists()) return@withContext
+
+        runCatching {
+            val all = dao.getAllTracks()
+            if (all.isEmpty()) {
+                marker.writeText("ok")
+                return@withContext
+            }
+
+            val candidates = all.filter { t ->
+                t.album.isBlank() ||
+                    t.releaseCategory != ReleaseClassifier.CATEGORY_ALBUM ||
+                    ReleaseClassifier.isSingleTitleMarker(t.album) ||
+                    ReleaseClassifier.baseSongKey(t.album) == ReleaseClassifier.baseSongKey(t.title)
+            }
+
+            val sem = Semaphore(4)
+            coroutineScope {
+                candidates.map { track ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            runCatching {
+                                val aff = AlbumAffiliationResolver.resolve(track.artist, track.title)
+                                    ?: return@runCatching
+                                if (aff.isGenuineAlbum && aff.albumName.isNotBlank()) {
+                                    val updated = track.copy(
+                                        album = aff.albumName,
+                                        albumArtist = aff.albumArtist.ifBlank { track.albumArtist.ifBlank { track.artist } },
+                                        trackNumber = if (aff.trackNumber > 0) aff.trackNumber else track.trackNumber,
+                                        releaseYear = track.releaseYear.ifBlank { aff.releaseYear },
+                                        releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
+                                    )
+                                    dao.upsertTrack(updated)
+                                } else if (!aff.isGenuineAlbum &&
+                                    (ReleaseClassifier.isSingleTitleMarker(track.album) ||
+                                        ReleaseClassifier.baseSongKey(track.album) == ReleaseClassifier.baseSongKey(track.title))
+                                ) {
+                                    dao.upsertTrack(
+                                        track.copy(
+                                            album = "",
+                                            releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+            marker.writeText("ok")
+        }.onFailure { err ->
+            Log.w(TAG, "Album affiliation backfill skipped: ${err.message}")
+        }
+    }
 
     /**
      * Automatic one-time repair for tracks downloaded in older app versions (`v2.0.x` / `v2.1.x`)

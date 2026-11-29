@@ -135,6 +135,7 @@ fun LibraryScreen(
     onSyncPlaylist: ((PlaylistEntity) -> Unit)? = null,
     onRemoveTrackFromPlaylist: ((Long, String) -> Unit)? = null,
     onOpenCatalogArtist: ((String) -> Unit)? = null,
+    onOpenCatalogAlbum: ((String, String) -> Unit)? = null,
     onDeletePlaylist: (Long) -> Unit,
     onAddTrackToPlaylist: (Long, String) -> Unit,
     onCreateAndAddTrack: (String, String) -> Unit
@@ -292,17 +293,22 @@ fun LibraryScreen(
         }
         val (kicker, title, subtitle, tracks, isRound, mosaic, deletePlaylistId) = when (current) {
             is LibraryDetail.Album -> {
-                val dur = formatTotalLengthLabel(current.tracks.sumOf { it.durationSec })
+                val liveAlbum = albumsGrouped.firstOrNull { (albName, _, _) ->
+                    ReleaseClassifier.canonicalAlbumGroupKey(albName) ==
+                        ReleaseClassifier.canonicalAlbumGroupKey(current.name)
+                }
+                val liveTracks = liveAlbum?.third ?: current.tracks
+                val dur = formatTotalLengthLabel(liveTracks.sumOf { it.durationSec })
                 DetailParams(
                     kicker = "Album",
-                    title = current.name,
+                    title = liveAlbum?.first ?: current.name,
                     subtitle = listOfNotNull(
-                        current.artist,
-                        current.tracks.firstOrNull()?.releaseYear?.takeIf { it.isNotBlank() },
-                        "${current.tracks.size} titres",
+                        liveAlbum?.second ?: current.artist,
+                        liveTracks.firstOrNull()?.releaseYear?.takeIf { it.isNotBlank() },
+                        "${liveTracks.size} titre${if (liveTracks.size > 1) "s" else ""}",
                         dur.takeIf { it.isNotBlank() }
                     ).joinToString(" · "),
-                    tracks = current.tracks,
+                    tracks = liveTracks,
                     isRound = false,
                     mosaic = emptyList(),
                     deletePlaylistId = null
@@ -480,6 +486,27 @@ fun LibraryScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = NocturneAccent
                                 )
+                            }
+                        }
+                        if (current is LibraryDetail.Album && onOpenCatalogAlbum != null) {
+                            Row(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(NocturneSurface2)
+                                    .border(1.dp, NocturneLine3, RoundedCornerShape(50))
+                                    .clickable { onOpenCatalogAlbum(current.artist, current.name) }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Album complet",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NocturneAccent
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Rounded.ArrowOutward, contentDescription = null, tint = NocturneAccent, modifier = Modifier.size(14.dp))
                             }
                         }
                         if (current is LibraryDetail.Artist && onOpenCatalogArtist != null) {

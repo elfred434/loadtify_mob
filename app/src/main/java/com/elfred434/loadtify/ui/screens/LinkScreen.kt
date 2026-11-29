@@ -103,7 +103,8 @@ fun LinkScreen(
     onPlayMixedQueue: ((List<ResolvedTrack>, Int, Boolean) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit,
-    onOpenAlbumCard: (ResolvedAlbumCard) -> Unit
+    onOpenAlbumCard: (ResolvedAlbumCard) -> Unit,
+    onOpenParentAlbum: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var activeFilter by remember(collection?.title) { mutableStateOf("all") }
@@ -272,6 +273,11 @@ fun LinkScreen(
             totalDurationLabel.takeIf { it.isNotBlank() }
         ).joinToString(" · ")
 
+        val primaryTrack = allTracks.firstOrNull()
+        val parentAlbumForSingle = if (col.kind == "track" && primaryTrack != null) {
+            primaryTrack.album.trim().takeUnless { ReleaseClassifier.isSingleTitleMarker(it) }.orEmpty()
+        } else ""
+
         // 3. CollectionHero (`LinkView.vue` lines 42-122)
         item {
             DowntifyCollectionHero(
@@ -282,7 +288,57 @@ fun LinkScreen(
                 mosaicCovers = allTracks.map { it.coverUrl }.filter { it.isNotBlank() }.take(4),
                 isRound = col.kind == "artist"
             ) {
-                FlowRow(
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (parentAlbumForSingle.isNotBlank() && primaryTrack != null) {
+                        val trackPosSuffix = if (primaryTrack.trackNumber > 0) " · Piste ${primaryTrack.trackNumber}" else ""
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(NocturneAccent.copy(alpha = 0.14f))
+                                .border(1.dp, NocturneAccent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                                .then(
+                                    if (onOpenParentAlbum != null) {
+                                        Modifier.clickable {
+                                            onOpenParentAlbum(
+                                                primaryTrack.albumArtist.ifBlank { primaryTrack.artist },
+                                                parentAlbumForSingle
+                                            )
+                                        }
+                                    } else Modifier
+                                )
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Album,
+                                contentDescription = null,
+                                tint = NocturneAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Issu de l'album « $parentAlbumForSingle »$trackPosSuffix",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = NocturneAccent
+                            )
+                            if (onOpenParentAlbum != null) {
+                                Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.ArrowOutward,
+                                    contentDescription = null,
+                                    tint = NocturneAccent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -492,6 +548,7 @@ fun LinkScreen(
                                 modifier = Modifier.size(17.dp)
                             )
                         }
+                    }
                     }
                 }
             }

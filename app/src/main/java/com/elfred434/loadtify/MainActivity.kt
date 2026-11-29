@@ -338,7 +338,8 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     },
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack,
-                    onOpenAlbumCard = viewModel::openAlbumCard
+                    onOpenAlbumCard = viewModel::openAlbumCard,
+                    onOpenParentAlbum = viewModel::openCatalogAlbum
                 )
 
                 "search" -> SearchScreen(
@@ -382,6 +383,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onSyncPlaylist = viewModel::syncPlaylistFromSource,
                     onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
                     onOpenCatalogArtist = viewModel::submitQueryOrLink,
+                    onOpenCatalogAlbum = viewModel::openCatalogAlbum,
                     onDeletePlaylist = viewModel::deletePlaylist,
                     onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
                     onCreateAndAddTrack = { name, trackId ->

@@ -163,22 +163,17 @@ object LinkResolver {
                     }
                 }
 
-                // Enrich with real 1000x1000 square release cover & album name
-                val dz = DeezerApi.findExactTrackRelease(artist, title)
-                val itunes = if (dz == null) ItunesCoverClient.findTrackRelease(artist, title) else null
-                val release = dz ?: itunes
+                // Enrich with true parent studio album + real 1000x1000 square release cover
+                val release = AlbumAffiliationResolver.resolve(artist, title)
 
                 val track = ResolvedTrack(
                     id = "youtube:$videoId",
                     source = "youtube",
                     title = title,
                     artist = artist,
-                    album = release?.albumName?.takeUnless {
-                        ReleaseClassifier.isSingleTitleMarker(it) ||
-                            ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(title)
-                    }.orEmpty(),
+                    album = if (release?.isGenuineAlbum == true) release.albumName else "",
                     albumArtist = release?.albumArtist?.ifBlank { artist } ?: artist,
-                    trackNumber = release?.trackNumber ?: 0,
+                    trackNumber = if (release?.isGenuineAlbum == true) release.trackNumber else 0,
                     releaseYear = release?.releaseYear.orEmpty(),
                     coverUrl = release?.coverUrl.orEmpty(),
                     directMediaUrl = watchUrl,

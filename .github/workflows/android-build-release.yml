@@ -49,7 +49,7 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="2.4.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="2.5.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -137,22 +137,17 @@ jobs:
             dist/*.apk
             dist/SHA256SUMS.txt
           body: |
-            ## Loadtify v${{ steps.meta.outputs.version_name }} — Parité Complète Downtify v3.14.0 (Streaming Intégral, Suivis, Podcasts, Tendances 4 Onglets & Catégorisation)
+            ## Loadtify v${{ steps.meta.outputs.version_name }} — Détection & Classement Automatique de l'Album d'Origine + Parité Complète Downtify v3.14.0
 
-            - **Streaming intégral instantané & File mixte (`StreamResolver` + `Media3`)** :
-              - Écoutez n'importe quel titre non téléchargé en **version intégrale** (et non plus un simple extrait 30 s) avec pré-chargement automatique des titres suivants, paroles synchronisées **LRCLIB** en direct et bouton **Télécharger** intégré au lecteur.
-              - Lecture complète et aléatoire directe depuis n'importe quel lien partagé (`Playlists`, `Albums`, `Artistes`, `Titres simples`), `Classements`, `Découvrir` et `Similaires`.
-            - **Nouveaux écrans & fonctionnalités Downtify v3.14.0** :
-              - **Suivis (`Monitor`)** : suivez vos playlists et artistes Spotify / Deezer / YouTube Music et récupérez les nouveautés en un geste.
-              - **Podcasts** : recherchez dans le catalogue Apple Podcasts ou ajoutez un flux RSS, abonnez-vous, écoutez en streaming ou téléchargez hors ligne.
-              - **Classements 4 onglets** : `Titres`, `Albums`, `Artistes` et `Playlists` en direct.
-              - **Découvrir personnalisé** : barre *Finder* rapide, *Artistes suggérés* (« *Écoute de…* » avec masquage), *Albums recommandés*, *À découvrir chez vos artistes* et *Sélections 100%*.
-              - **Similaires infinis** : double champ `Artiste` + `Titre`, mix radio YouTube Music `RDAMVM` + Deezer et pagination *Charger la suite*.
-              - **Bibliothèque enrichie** : playlist automatique épinglée **Titres aimés**, suivi des titres manquants + bouton **Synchroniser**, renommage de playlist, filtres par format audio (`FLAC`, `M4A`, `MP3`, `OPUS`) et liens **Soutenir l'artiste** (`Bandcamp`, `Qobuz`, `7digital`, `Amazon`, `Beatport`).
-            - **Garanties préservées** :
-              - **Moteur Turbo** (3 téléchargements simultanés + correspondance InnerTube ~250 ms sans ré-encodage inutile).
-              - **Vraies pochettes individuelles par chanson** (jamais la pochette de la playlist sur les titres).
-              - **Catégorisation stricte `Playlist` / `Album` / `Titre simple`** (*HAUNTED* de Chris Grey est toujours identifié comme **Titre simple**, jamais comme un album).
+            - **Affiliation & Classement Automatique dans le Vrai Album (`AlbumAffiliationResolver`)** :
+              - Pour chaque chanson (qu'elle vienne d'un lien Spotify / Deezer / YouTube, d'un single pré-sorti, d'une playlist, de la recherche, des classements ou des similaires), Loadtify interroge en parallèle **Apple Music / iTunes (US + FR)** et **Deezer** afin d'identifier **le véritable album studio ou EP d'origine** (ex. *HAUNTED* et *LET THE WORLD BURN* de Chris Grey → automatiquement rattachés et classés dans **`THE CASTLE NEVER FALLS`** pistes #11 et #4 ; *Lettre à une femme* de Ninho → **`M.I.L.S 3`**).
+              - **Classement automatique dans `Bibliothèque → Albums`** : tout titre rattaché à un véritable album multi-titres est automatiquement rangé dans son album (trié par numéro de piste, fusionnant proprement éditions standard et *Deluxe*), tout en restant aussi dans sa `Playlist` s'il a été téléchargé depuis une playlist.
+              - **Protection stricte contre les faux albums & compilations** : les singles autonomes qui n'appartiennent à aucun album (ex. *LOVE OF MY LIFE* de Chris Grey) restent en **`Titre simple`** et ne créent jamais de faux album ; les compilations multi-artistes (*Various Artists*, *DJ Mix*, *NRJ*, etc.) sont automatiquement écartées.
+              - **Rétro-classement automatique au démarrage** : les chansons déjà téléchargées sur votre téléphone sont automatiquement rattachées à leur vrai album dès l'ouverture de la mise à jour, sans avoir besoin de les retélécharger.
+              - **Badge interactif `Issu de l'album « … » ↗` & bouton `Album complet ↗`** : voyez immédiatement de quel album provient un titre partagé et ouvrez l'album complet en un toucher.
+            - **Fonctionnalités Downtify v3.14.0 incluses** :
+              - **Streaming intégral instantané (`StreamResolver` + `Media3`)**, **Suivis (`Monitor`)**, **Podcasts**, **Classements 4 onglets**, **Découvrir personnalisé + Finder**, **Similaires infinis**, **Titres aimés & Synchronisation des manquants**.
+              - **Moteur Turbo** (3 téléchargements simultanés) & **vraies pochettes individuelles 1000×1000 par chanson**.
             - **Recommandé (98% des téléphones récents)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-arm64-v8a.apk`
             - **Universel (toutes architectures)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-universal.apk`
             - **Package ID** : `com.elfred434.loadtify` (`SHA-256: B0:7A:9D:D0:C1:B1:32:DA:65:61:70:A5:FE:62:E4:5B:29:9D:C7:EB:67:BD:B4:73:2D:2D:CF:EA:BB:D6:61:04`).

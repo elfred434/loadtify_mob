@@ -127,11 +127,26 @@ object ReleaseClassifier {
         else -> CATEGORY_SINGLE
     }
 
+    private val ALBUM_EDITION_SUFFIX_REGEX = Regex(
+        """\s*[\(\[](?:deluxe|deluxe edition|deluxe version|expanded|expanded edition|reedition|réédition|bonus[^)\]]*|remastered[^)\]]*|explicit|clean)[\)\]]\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun canonicalAlbumGroupKey(rawAlbum: String): String {
+        val stripped = rawAlbum
+            .replace(Regex("""\s*-\s*(?:Single|EP)$""", RegexOption.IGNORE_CASE), "")
+            .replace(ALBUM_EDITION_SUFFIX_REGEX, "")
+            .trim()
+        return normalizeKey(stripped)
+    }
+
     /**
-     * Groups ONLY genuine Albums in the user's library:
-     * - Excludes single tracks (`releaseCategory == "single"`), playlist tracks (`"playlist"`),
-     *   `- Single` markers, and 1-song self-titled singles (like "HAUNTED" by Chris Grey).
-     * - Preserves legacy multi-song albums (`distinctSongs >= 2`) from earlier versions.
+     * Groups ONLY genuine parent studio Albums / EPs in the user's library:
+     * - Includes any song affiliated with a verified parent album (`releaseCategory == "album"`,
+     *   e.g. `HAUNTED` -> `THE CASTLE NEVER FALLS`, `Blinding Lights` -> `After Hours`,
+     *   even when downloaded individually, via Search, or inside a Playlist!).
+     * - Excludes standalone singles (`releaseCategory == "single"`), `- Single` markers,
+     *   and legacy unverified 1-song self-titled singles.
      */
     fun groupLibraryAlbums(
         tracks: List<TrackEntity>
@@ -141,12 +156,14 @@ object ReleaseClassifier {
                 t.album.isNotBlank() && !isSingleTitleMarker(t.album)
             }
             .groupBy { t ->
-                val cleanAlbum = t.album.trim()
-                val primaryArtist = t.albumArtist.ifBlank { t.artist }
-                    .substringBefore(",")
-                    .trim()
-                    .lowercase()
-                cleanAlbum.lowercase() to primaryArtist
+                val albumKey = canonicalAlbumGroupKey(t.album)
+                val primaryArtist = normalizeKey(
+                    t.albumArtist.ifBlank { t.artist }
+                        .split(",", "&", "/")
+                        .firstOrNull()
+                        .orEmpty()
+                )
+                albumKey to primaryArtist
             }
             .values
             .filter { group ->
@@ -161,14 +178,14 @@ object ReleaseClassifier {
                     it.releaseCategory == CATEGORY_SINGLE || it.releaseCategory == CATEGORY_PLAYLIST
                 }
 
-                // Never treat a 1-song self-titled single (e.g. HAUNTED -> album HAUNTED) as an Album
+                // Legacy unverified 1-song self-titled single protection
                 val isSelfTitledSingle = distinctBaseSongs.size <= 1 &&
                     baseSongKey(albumTitle) == distinctBaseSongs.firstOrNull()
 
                 when {
-                    isSelfTitledSingle && group.size <= 2 && !hasExplicitAlbumTrack -> false
-                    hasExplicitAlbumTrack -> !(distinctBaseSongs.size <= 1 && group.size == 1 && isSelfTitledSingle)
+                    hasExplicitAlbumTrack -> true
                     allExplicitNonAlbum -> false
+                    isSelfTitledSingle && group.size <= 2 -> false
                     // Legacy tracks (before releaseCategory): require at least 2 distinct songs in the album
                     else -> distinctBaseSongs.size >= 2
                 }
@@ -178,22 +195,36 @@ object ReleaseClassifier {
                     compareBy<TrackEntity> { if (it.trackNumber > 0) it.trackNumber else Int.MAX_VALUE }
                         .thenBy { it.title.lowercase() }
                 )
-                val displayAlbum = sorted.first().album.trim()
+                // Prefer the cleanest canonical studio album title among grouped tracks
+                val displayAlbum = sorted
+                    .map { it.album.trim() }
+                    .minByOrNull { if (ALBUM_EDITION_SUFFIX_REGEX.containsMatchIn(it)) 1 else 0 }
+                    ?: sorted.first().album.trim()
                 val displayArtist = sorted.first().albumArtist.ifBlank { sorted.first().artist }
                 Triple(displayAlbum, displayArtist, sorted)
+            }
+            .sortedBy { (albumName, _, list) ->
+                // Sort most recently updated/added albums first
+                -(list.maxOfOrNull { it.addedAt } ?: 0L)
             }
     }
 
     /**
-     * Formats the subtitle under a song row in `Titres` / `Favoris` so single tracks
-     * never display their own title a second time as a fake album name.
+     * Formats the subtitle under a song row in `Titres` / `Favoris`:
+     * - Songs belonging to an album display `"Artiste · Nom de l'album"`.
+     * - Standalone singles without a parent album display `"Artiste · Titre simple"`.
      */
     fun formatTrackRowSubtitle(track: TrackEntity): String {
         val albumTrim = track.album.trim()
-        val isSingleLike = track.releaseCategory == CATEGORY_SINGLE ||
-            albumTrim.isBlank() ||
-            isSingleTitleMarker(albumTrim) ||
-            baseSongKey(albumTrim) == baseSongKey(track.title)
+        val hasVerifiedAlbum = track.releaseCategory == CATEGORY_ALBUM &&
+            albumTrim.isNotBlank() &&
+            !isSingleTitleMarker(albumTrim)
+        val isSingleLike = !hasVerifiedAlbum && (
+            track.releaseCategory == CATEGORY_SINGLE ||
+                albumTrim.isBlank() ||
+                isSingleTitleMarker(albumTrim) ||
+                baseSongKey(albumTrim) == baseSongKey(track.title)
+            )
 
         return if (isSingleLike) {
             "${track.artist} · Titre simple"

@@ -450,15 +450,19 @@ object DeezerApi {
                 } else {
                     URLEncoder.encode(title.trim(), "UTF-8")
                 }
-                var data = (getJson("https://api.deezer.com/search/track?q=$strictQuery&limit=10")["data"] as? JsonArray)
+                var data = (getJson("https://api.deezer.com/search/track?q=$strictQuery&limit=15")["data"] as? JsonArray)
                     ?.toList().orEmpty()
                 if (data.isEmpty()) {
                     val loose = URLEncoder.encode("$primaryArtist $title".trim(), "UTF-8")
-                    data = (getJson("https://api.deezer.com/search/track?q=$loose&limit=10")["data"] as? JsonArray)
+                    data = (getJson("https://api.deezer.com/search/track?q=$loose&limit=15")["data"] as? JsonArray)
                         ?.toList().orEmpty()
                 }
 
-                var fallback: ReleaseArtworkMatch? = null
+                var bestAlbumScore = Int.MIN_VALUE
+                var bestAlbumMatch: ReleaseArtworkMatch? = null
+                var bestSingleMatch: ReleaseArtworkMatch? = null
+                val inspectedAlbumIds = mutableSetOf<String>()
+
                 for (el in data) {
                     val obj = el as? JsonObject ?: continue
                     val candTitle = obj.str("title")
@@ -467,26 +471,92 @@ object DeezerApi {
                         continue
                     }
                     val albumObj = obj["album"] as? JsonObject ?: continue
+                    val albumId = albumObj.str("id")
                     val cover = albumObj.str("cover_xl").ifBlank { albumObj.str("cover_big") }
                     if (cover.isBlank() || ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(cover)) {
                         continue
                     }
                     val albumTitle = albumObj.str("title").trim()
-                    val isCompilation = albumTitle.contains("Hits ", ignoreCase = true) ||
-                        albumTitle.contains("Compilation", ignoreCase = true) ||
-                        albumTitle.contains("NRJ ", ignoreCase = true)
+                    if (albumTitle.isBlank() || ItunesCoverClient.isCompilationLikeTitle(albumTitle)) {
+                        continue
+                    }
 
-                    val match = ReleaseArtworkMatch(
-                        coverUrl = cover,
-                        albumName = albumTitle,
-                        albumArtist = candArtist,
-                        trackNumber = 0,
-                        releaseYear = ""
-                    )
-                    if (!isCompilation) return@withContext match
-                    if (fallback == null) fallback = match
+                    // Inspect up to 4 distinct candidate albums on Deezer to verify record_type & track_position
+                    if (albumId.isNotBlank() && inspectedAlbumIds.size < 4 && inspectedAlbumIds.add(albumId)) {
+                        val detail = runCatching { getJson("https://api.deezer.com/album/$albumId") }.getOrNull()
+                        if (detail != null) {
+                            val recordType = detail.str("record_type").lowercase() // "album", "ep", "single", "compile"
+                            val nbTracks = detail.int("nb_tracks") ?: 0
+                            val albumArtistName = (detail["artist"] as? JsonObject)?.str("name").orEmpty()
+                            val year = detail.str("release_date").take(4)
+
+                            val ownedByArtist = primaryArtist.isBlank() ||
+                                ItunesCoverClient.samePrimaryArtist(primaryArtist, albumArtistName)
+
+                            if (ownedByArtist &&
+                                (recordType == "album" || recordType == "ep") &&
+                                nbTracks >= 3 &&
+                                !ReleaseClassifier.isSingleTitleMarker(albumTitle)
+                            ) {
+                                // Locate track number inside album tracklist
+                                val trackRows = (detail["tracks"] as? JsonObject)?.get("data") as? JsonArray
+                                var foundTrackNum = 0
+                                if (trackRows != null) {
+                                    trackRows.forEachIndexed { idx, rowEl ->
+                                        val r = rowEl as? JsonObject ?: return@forEachIndexed
+                                        if (foundTrackNum == 0 &&
+                                            ReleaseClassifier.baseSongKey(r.str("title")) == ReleaseClassifier.baseSongKey(title)
+                                        ) {
+                                            foundTrackNum = r.int("track_position") ?: (idx + 1)
+                                        }
+                                    }
+                                }
+                                val cleanAlbum = ItunesCoverClient.cleanCanonicalAlbumTitle(albumTitle)
+                                val score = ItunesCoverClient.scoreGenuineAlbumCandidate(cleanAlbum, nbTracks, title)
+                                if (score > bestAlbumScore) {
+                                    bestAlbumScore = score
+                                    bestAlbumMatch = ReleaseArtworkMatch(
+                                        coverUrl = detail.str("cover_xl").ifBlank { cover },
+                                        albumName = cleanAlbum,
+                                        albumArtist = albumArtistName.ifBlank { candArtist },
+                                        trackNumber = foundTrackNum,
+                                        releaseYear = year,
+                                        isGenuineAlbum = true,
+                                        totalTracks = nbTracks
+                                    )
+                                }
+                                continue
+                            }
+
+                            if (bestSingleMatch == null && ownedByArtist) {
+                                bestSingleMatch = ReleaseArtworkMatch(
+                                    coverUrl = detail.str("cover_xl").ifBlank { cover },
+                                    albumName = "",
+                                    albumArtist = albumArtistName.ifBlank { candArtist },
+                                    trackNumber = 1,
+                                    releaseYear = year,
+                                    isGenuineAlbum = false,
+                                    totalTracks = nbTracks.coerceAtLeast(1)
+                                )
+                            }
+                            continue
+                        }
+                    }
+
+                    if (bestSingleMatch == null) {
+                        bestSingleMatch = ReleaseArtworkMatch(
+                            coverUrl = cover,
+                            albumName = "",
+                            albumArtist = candArtist,
+                            trackNumber = 1,
+                            releaseYear = "",
+                            isGenuineAlbum = false,
+                            totalTracks = 1
+                        )
+                    }
                 }
-                fallback
+
+                bestAlbumMatch ?: bestSingleMatch
             }.getOrNull()
         }
 
@@ -529,8 +599,9 @@ object DeezerApi {
         when (kind) {
             "track" -> {
                 val obj = getJson("https://api.deezer.com/track/$id")
-                val track = parseTrackRow(obj)
+                val rawTrack = parseTrackRow(obj)
                     ?: throw IllegalStateException("Titre Deezer introuvable")
+                val track = AlbumAffiliationResolver.enrichTrackWithParentAlbum(rawTrack)
                 ResolvedCollection(
                     kind = "track",
                     title = track.title,
@@ -570,7 +641,7 @@ object DeezerApi {
                     explicitRecordType = recordType
                 )
                 val tracks = if (classifiedKind == "track") {
-                    rawTracks.map { it.copy(album = "") }
+                    rawTracks.map { AlbumAffiliationResolver.enrichTrackWithParentAlbum(it.copy(album = "")) }
                 } else {
                     rawTracks
                 }

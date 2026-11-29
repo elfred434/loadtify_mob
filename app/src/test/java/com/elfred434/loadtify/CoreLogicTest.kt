@@ -2,8 +2,10 @@ package com.elfred434.loadtify
 
 import com.elfred434.loadtify.data.download.DownloadEngine
 import com.elfred434.loadtify.data.local.TrackEntity
+import com.elfred434.loadtify.data.remote.AlbumAffiliationResolver
 import com.elfred434.loadtify.data.remote.ItunesCoverClient
 import com.elfred434.loadtify.data.remote.LinkResolver
+import com.elfred434.loadtify.data.remote.ReleaseArtworkMatch
 import com.elfred434.loadtify.data.remote.SpotifyResolver
 import com.elfred434.loadtify.data.remote.StreamResolver
 import com.elfred434.loadtify.data.update.AppUpdater
@@ -290,5 +292,142 @@ class CoreLogicTest {
 
         // 5. YouTube Music artist channel URL detection
         assertTrue(LinkResolver.looksLikeSupportedLink("https://music.youtube.com/channel/UC1234567890abcdefghij"))
+    }
+
+    @Test
+    fun affiliatesIndividualSongsToTrueParentStudioAlbumAndClassifiesThemAutomatically() {
+        // 1. Chris Grey - HAUNTED: Deezer only knows the 2-track single (`isGenuineAlbum = false`),
+        //    whereas iTunes returns `THE CASTLE NEVER FALLS` (Track 11 / 14, `isGenuineAlbum = true`).
+        val deezerSingleOnly = ReleaseArtworkMatch(
+            coverUrl = "https://cdn-images.dzcdn.net/images/cover/single123/1000x1000-000000-80-0-0.jpg",
+            albumName = "",
+            albumArtist = "Chris Grey",
+            trackNumber = 1,
+            releaseYear = "2024",
+            isGenuineAlbum = false,
+            totalTracks = 2
+        )
+        val itunesParentAlbum = ReleaseArtworkMatch(
+            coverUrl = "https://is1-ssl.mzstatic.com/image/thumb/Music221/castle/1000x1000bb.jpg",
+            albumName = "THE CASTLE NEVER FALLS",
+            albumArtist = "Chris Grey",
+            trackNumber = 11,
+            releaseYear = "2024",
+            isGenuineAlbum = true,
+            totalTracks = 14
+        )
+        val hauntedResolved = AlbumAffiliationResolver.pickBestMatch(
+            itunes = itunesParentAlbum,
+            deezer = deezerSingleOnly,
+            title = "HAUNTED"
+        )
+        assertNotNull(hauntedResolved)
+        assertTrue(hauntedResolved!!.isGenuineAlbum)
+        assertEquals("THE CASTLE NEVER FALLS", hauntedResolved.albumName)
+        assertEquals(11, hauntedResolved.trackNumber)
+
+        // 2. Ninho - Lettre à une femme: Deezer finds `M.I.L.S 3` (17 tracks) even when iTunes misses it
+        val deezerMils3 = ReleaseArtworkMatch(
+            coverUrl = "https://cdn-images.dzcdn.net/images/cover/mils3/1000x1000-000000-80-0-0.jpg",
+            albumName = "M.I.L.S 3",
+            albumArtist = "Ninho",
+            trackNumber = 3,
+            releaseYear = "2020",
+            isGenuineAlbum = true,
+            totalTracks = 17
+        )
+        val ninhoResolved = AlbumAffiliationResolver.pickBestMatch(
+            itunes = null,
+            deezer = deezerMils3,
+            title = "Lettre à une femme"
+        )
+        assertNotNull(ninhoResolved)
+        assertTrue(ninhoResolved!!.isGenuineAlbum)
+        assertEquals("M.I.L.S 3", ninhoResolved.albumName)
+
+        // 3. Standalone single with NO parent album (`Chris Grey - LOVE OF MY LIFE`) stays non-album
+        val standaloneResolved = AlbumAffiliationResolver.pickBestMatch(
+            itunes = deezerSingleOnly,
+            deezer = null,
+            title = "LOVE OF MY LIFE"
+        )
+        assertNotNull(standaloneResolved)
+        assertFalse(standaloneResolved!!.isGenuineAlbum)
+        assertEquals("", standaloneResolved.albumName)
+
+        // 4. Rejects DJ mixes & Various Artists compilations
+        assertFalse(ItunesCoverClient.samePrimaryArtist("Aya Nakamura", "Dredw"))
+        assertFalse(ItunesCoverClient.samePrimaryArtist("Chris Grey", "Various Artists"))
+        assertTrue(ItunesCoverClient.isCompilationLikeTitle("AFROSTYLE MIX 002 (DJ Mix)"))
+
+        // 5. Library classification: even a SINGLE downloaded song (`HAUNTED`) affiliated with
+        //    `THE CASTLE NEVER FALLS` is immediately classified into `Albums`, and later songs
+        //    (`LET THE WORLD BURN`, track #4) group into the exact same album sorted by track number!
+        val hauntedSaved = TrackEntity(
+            id = "cg-11",
+            title = "HAUNTED",
+            artist = "Chris Grey",
+            album = "THE CASTLE NEVER FALLS",
+            albumArtist = "Chris Grey",
+            durationSec = 175,
+            trackNumber = 11,
+            releaseYear = "2024",
+            format = "m4a",
+            filePath = "/tmp/haunted.m4a",
+            releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
+        )
+        val standaloneSingleSaved = TrackEntity(
+            id = "cg-single",
+            title = "LOVE OF MY LIFE",
+            artist = "Chris Grey",
+            album = "",
+            albumArtist = "Chris Grey",
+            durationSec = 160,
+            trackNumber = 1,
+            releaseYear = "2025",
+            format = "m4a",
+            filePath = "/tmp/loml.m4a",
+            releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
+        )
+
+        val albumsAfterFirstSong = ReleaseClassifier.groupLibraryAlbums(
+            listOf(hauntedSaved, standaloneSingleSaved)
+        )
+        assertEquals(1, albumsAfterFirstSong.size)
+        assertEquals("THE CASTLE NEVER FALLS", albumsAfterFirstSong.first().first)
+        assertEquals("Chris Grey · THE CASTLE NEVER FALLS", ReleaseClassifier.formatTrackRowSubtitle(hauntedSaved))
+        assertEquals("Chris Grey · Titre simple", ReleaseClassifier.formatTrackRowSubtitle(standaloneSingleSaved))
+
+        // Add a second song from the same album (even with `(Deluxe)` suffix!) -> merges & sorts #4 before #11
+        val letTheWorldBurnSaved = hauntedSaved.copy(
+            id = "cg-4",
+            title = "LET THE WORLD BURN",
+            album = "THE CASTLE NEVER FALLS (Deluxe)",
+            trackNumber = 4
+        )
+        val albumsAfterSecondSong = ReleaseClassifier.groupLibraryAlbums(
+            listOf(hauntedSaved, letTheWorldBurnSaved, standaloneSingleSaved)
+        )
+        assertEquals(1, albumsAfterSecondSong.size)
+        assertEquals("THE CASTLE NEVER FALLS", albumsAfterSecondSong.first().first)
+        assertEquals(
+            listOf("LET THE WORLD BURN", "HAUNTED"),
+            albumsAfterSecondSong.first().third.map { it.title }
+        )
+
+        // Title-track (`After Hours` on 14-track album `After Hours`) also classifies cleanly into `Albums`
+        val titleTrackSaved = hauntedSaved.copy(
+            id = "tw-13",
+            title = "After Hours",
+            artist = "The Weeknd",
+            album = "After Hours",
+            albumArtist = "The Weeknd",
+            trackNumber = 13,
+            releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
+        )
+        val titleTrackAlbums = ReleaseClassifier.groupLibraryAlbums(listOf(titleTrackSaved))
+        assertEquals(1, titleTrackAlbums.size)
+        assertEquals("After Hours", titleTrackAlbums.first().first)
+        assertEquals("The Weeknd · After Hours", ReleaseClassifier.formatTrackRowSubtitle(titleTrackSaved))
     }
 }

@@ -277,24 +277,30 @@ object YouTubeMusicClient {
 
             if (rawTracks.isEmpty()) return@withContext null
 
-            // Enrich tracks missing a square album cover in parallel via Deezer (fast ~300ms)
+            // Enrich tracks missing a square album cover or parent album in parallel via AlbumAffiliationResolver
             val sem = Semaphore(6)
             val enrichedTracks = coroutineScope {
                 rawTracks.map { t ->
                     async(Dispatchers.IO) {
-                        if (t.coverUrl.isNotBlank() && t.album.isNotBlank()) {
+                        val hasGenuineAlbum = t.album.isNotBlank() &&
+                            !ReleaseClassifier.isSingleTitleMarker(t.album) &&
+                            ReleaseClassifier.baseSongKey(t.album) != ReleaseClassifier.baseSongKey(t.title)
+                        if (t.coverUrl.isNotBlank() && hasGenuineAlbum) {
                             t
                         } else {
                             sem.withPermit {
-                                val dz = DeezerApi.findExactTrackRelease(t.artist, t.title)
-                                if (dz != null) {
+                                val aff = AlbumAffiliationResolver.resolve(t.artist, t.title)
+                                if (aff != null) {
                                     t.copy(
-                                        coverUrl = t.coverUrl.ifBlank { dz.coverUrl },
-                                        album = t.album.ifBlank { dz.albumName },
-                                        albumArtist = dz.albumArtist.ifBlank { t.albumArtist }
+                                        coverUrl = t.coverUrl.ifBlank { aff.coverUrl },
+                                        album = if (aff.isGenuineAlbum) aff.albumName else if (hasGenuineAlbum) t.album else "",
+                                        albumArtist = aff.albumArtist.ifBlank { t.albumArtist },
+                                        trackNumber = if (t.trackNumber > 0) t.trackNumber else aff.trackNumber,
+                                        releaseYear = t.releaseYear.ifBlank { aff.releaseYear }
                                     )
                                 } else {
                                     t.copy(
+                                        album = if (hasGenuineAlbum) t.album else "",
                                         coverUrl = t.coverUrl.ifBlank {
                                             val vid = t.id.removePrefix("yt:")
                                             "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
@@ -325,7 +331,7 @@ object YouTubeMusicClient {
             )
 
             val finalTracks = when (classifiedKind) {
-                "track" -> enrichedTracks.map { it.copy(album = "") }
+                "track" -> enrichedTracks.map { AlbumAffiliationResolver.enrichTrackWithParentAlbum(it.copy(album = "")) }
                 "album" -> enrichedTracks.mapIndexed { idx, t ->
                     t.copy(
                         album = t.album.ifBlank { finalTitle },

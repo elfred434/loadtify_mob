@@ -295,6 +295,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         openLink(url)
     }
 
+    fun openCatalogAlbum(artist: String, albumTitle: String) {
+        val cleanAlbum = albumTitle.trim()
+        val cleanArtist = artist.split(",").firstOrNull()?.trim().orEmpty()
+        if (cleanAlbum.isBlank()) return
+        viewModelScope.launch {
+            val found = runCatching {
+                val results = DeezerApi.searchAlbums("$cleanArtist $cleanAlbum".trim(), limit = 12)
+                results.firstOrNull { card ->
+                    val sameAlb = ReleaseClassifier.canonicalAlbumGroupKey(card.title) ==
+                        ReleaseClassifier.canonicalAlbumGroupKey(cleanAlbum)
+                    val isMultiTrack = card.recordType.lowercase() != "single"
+                    sameAlb && isMultiTrack
+                } ?: results.firstOrNull { card ->
+                    card.recordType.lowercase() != "single"
+                }
+            }.getOrNull()
+
+            if (found != null) {
+                openAlbumCard(found)
+            } else {
+                requestNavigation("search")
+                executeSearch("$cleanArtist $cleanAlbum".trim())
+            }
+        }
+    }
+
     fun openArtistCard(artist: ResolvedArtistCard) {
         val cleanId = artist.id.removePrefix("deezer:artist:")
         val url = artist.sourceUrl.ifBlank { "https://www.deezer.com/artist/$cleanId" }
@@ -859,11 +885,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarEvents.emit("« ${track.title} » est déjà dans votre bibliothèque")
                 return@launch
             }
+            val knownAlbum = track.album.trim().takeUnless {
+                ReleaseClassifier.isSingleTitleMarker(it) ||
+                    ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title)
+            }.orEmpty()
             downloadEngine.enqueueTrack(
                 track = track,
-                releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
+                releaseCategory = if (knownAlbum.isNotBlank()) {
+                    ReleaseClassifier.CATEGORY_ALBUM
+                } else {
+                    ReleaseClassifier.CATEGORY_SINGLE
+                }
             )
-            _snackbarEvents.emit("Titre simple ajouté à la file : ${track.title}")
+            if (knownAlbum.isNotBlank()) {
+                _snackbarEvents.emit("« ${track.title} » ajouté · Classé dans l'album « $knownAlbum »")
+            } else {
+                _snackbarEvents.emit("« ${track.title} » ajouté à la file (recherche d'album auto)")
+            }
         }
     }
 
@@ -901,15 +939,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 targetPlaylistId = targetPlaylistId,
                 releaseCategory = category
             )
+            val singleParentAlbum = if (tracks.size == 1 && collection.kind != "album") {
+                tracks.first().album.trim().takeUnless { ReleaseClassifier.isSingleTitleMarker(it) }.orEmpty()
+            } else ""
+
             val msg = when {
                 collection.kind == "playlist" && queued > 0 ->
-                    "Playlist « ${collection.title} » · $queued titre(s) en téléchargement"
+                    "Playlist « ${collection.title} » · $queued titre(s) (classement albums auto)"
                 collection.kind == "playlist" ->
                     "Playlist « ${collection.title} » mise à jour dans vos Playlists"
                 collection.kind == "album" && queued > 0 ->
                     "Album « ${collection.title} » · $queued titre(s) en téléchargement"
                 queued == 0 ->
                     "Déjà dans votre bibliothèque"
+                tracks.size == 1 && singleParentAlbum.isNotBlank() ->
+                    "« ${tracks.first().title} » · Classé dans l'album « $singleParentAlbum »"
                 tracks.size == 1 ->
                     "Titre simple ajouté : ${tracks.first().title}"
                 else ->
