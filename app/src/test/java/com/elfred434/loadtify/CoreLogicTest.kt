@@ -1,12 +1,15 @@
 package com.elfred434.loadtify
 
 import com.elfred434.loadtify.data.download.DownloadEngine
+import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.ItunesCoverClient
 import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.data.remote.SpotifyResolver
 import com.elfred434.loadtify.data.update.AppUpdater
 import com.elfred434.loadtify.data.update.ReleaseAssetInfo
 import com.elfred434.loadtify.model.LrcParser
+import com.elfred434.loadtify.model.ReleaseClassifier
+import com.elfred434.loadtify.model.ResolvedTrack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -146,6 +149,92 @@ class CoreLogicTest {
         assertTrue(AppUpdater.isRemoteNewer("1.0.1", 10001L, "1.0.2", 10002L))
         assertFalse(AppUpdater.isRemoteNewer("1.0.2", 10002L, "1.0.2", 10002L))
         assertFalse(AppUpdater.isRemoteNewer("1.0.3", 10003L, "1.0.2", 10001L))
+    }
+
+    @Test
+    fun classifiesPlaylistsAlbumsAndSinglesAccuratelyIncludingChrisGreyHaunted() {
+        // 1. Chris Grey - HAUNTED (2-track Single: HAUNTED + HAUNTED - Sped Up) -> MUST be "track" (Titre simple), NEVER "album"!
+        val hauntedTracks = listOf(
+            ResolvedTrack(id = "1", source = "spotify", title = "HAUNTED", artist = "Chris Grey"),
+            ResolvedTrack(id = "2", source = "spotify", title = "HAUNTED - Sped Up", artist = "Chris Grey")
+        )
+        assertEquals(
+            "track",
+            ReleaseClassifier.classifyCollectionKind(
+                rawKind = "album",
+                collectionTitle = "HAUNTED",
+                tracks = hauntedTracks
+            )
+        )
+        assertEquals(
+            "track",
+            ReleaseClassifier.classifyCollectionKind(
+                rawKind = "playlist",
+                collectionTitle = "HAUNTED",
+                tracks = hauntedTracks,
+                listId = "OLAK5uy_lJ-GumOqamd9YocxBJ4t0vfiNtDrst-wY"
+            )
+        )
+
+        // 2. Real multi-song album (THE CASTLE NEVER FALLS) -> MUST be "album"
+        val castleTracks = listOf(
+            ResolvedTrack(id = "a", source = "spotify", title = "THE CASTLE", artist = "Chris Grey"),
+            ResolvedTrack(id = "b", source = "spotify", title = "HAUNTED", artist = "Chris Grey"),
+            ResolvedTrack(id = "c", source = "spotify", title = "LET THE WORLD BURN", artist = "Chris Grey")
+        )
+        assertEquals(
+            "album",
+            ReleaseClassifier.classifyCollectionKind(
+                rawKind = "album",
+                collectionTitle = "THE CASTLE NEVER FALLS",
+                tracks = castleTracks
+            )
+        )
+
+        // 3. Playlist -> MUST stay "playlist"
+        assertEquals(
+            "playlist",
+            ReleaseClassifier.classifyCollectionKind(
+                rawKind = "playlist",
+                collectionTitle = "Dark Pop Vibes",
+                tracks = castleTracks,
+                listId = "PL1234567890"
+            )
+        )
+
+        // 4. Library grouping: HAUNTED single MUST NOT appear in Library Albums, whereas real albums DO
+        val hauntedSingleEntity = TrackEntity(
+            id = "t1",
+            title = "HAUNTED",
+            artist = "Chris Grey",
+            album = "HAUNTED",
+            albumArtist = "Chris Grey",
+            durationSec = 175,
+            trackNumber = 1,
+            releaseYear = "2024",
+            format = "m4a",
+            filePath = "/tmp/haunted.m4a",
+            releaseCategory = ReleaseClassifier.CATEGORY_LEGACY
+        )
+        assertTrue(ReleaseClassifier.groupLibraryAlbums(listOf(hauntedSingleEntity)).isEmpty())
+
+        val realAlbumTrack1 = hauntedSingleEntity.copy(
+            id = "a1",
+            title = "THE CASTLE",
+            album = "THE CASTLE NEVER FALLS",
+            releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
+        )
+        val realAlbumTrack2 = hauntedSingleEntity.copy(
+            id = "a2",
+            title = "LET THE WORLD BURN",
+            album = "THE CASTLE NEVER FALLS",
+            releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
+        )
+        val grouped = ReleaseClassifier.groupLibraryAlbums(
+            listOf(hauntedSingleEntity, realAlbumTrack1, realAlbumTrack2)
+        )
+        assertEquals(1, grouped.size)
+        assertEquals("THE CASTLE NEVER FALLS", grouped.first().first)
     }
 
     @Test

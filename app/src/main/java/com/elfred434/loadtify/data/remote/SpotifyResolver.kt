@@ -1,5 +1,6 @@
 package com.elfred434.loadtify.data.remote
 
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
@@ -199,18 +200,28 @@ object SpotifyResolver {
                 val albumArtist = extractArtists(entity).joinToString(", ")
                     .ifBlank { entity.str("subtitle") }
                 val year = releaseYear.ifBlank { fetchAlbumReleaseYearFromOpenPage(spotifyId) }
-                val tracks = parseEmbedTrackRows(
+                val rawTracks = parseEmbedTrackRows(
                     entity = entity,
                     kind = "album",
                     parentId = spotifyId,
                     parentTitle = title,
                     parentArtist = albumArtist,
                     parentYear = year,
-                    // For an album, every track legitimately belongs to this album & cover!
+                    // For an album/single release, every track legitimately belongs to this release cover
                     fallbackCover = collectionCover
                 )
+                val classifiedKind = ReleaseClassifier.classifyCollectionKind(
+                    rawKind = "album",
+                    collectionTitle = title,
+                    tracks = rawTracks
+                )
+                val tracks = if (classifiedKind == "track") {
+                    rawTracks.map { it.copy(album = "") }
+                } else {
+                    rawTracks
+                }
                 ResolvedCollection(
-                    kind = "album",
+                    kind = classifiedKind,
                     title = title,
                     subtitle = albumArtist,
                     coverUrl = collectionCover,
@@ -366,7 +377,10 @@ object SpotifyResolver {
             title = title,
             artist = artists.joinToString(", ").ifBlank { primaryArtist },
             artists = artists.ifEmpty { listOf(primaryArtist) },
-            album = albumName.ifBlank { title },
+            album = albumName.takeUnless {
+                ReleaseClassifier.isSingleTitleMarker(it) ||
+                    ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(title)
+            }.orEmpty(),
             albumArtist = albumArtist,
             durationSec = durationSec,
             trackNumber = trackNum,

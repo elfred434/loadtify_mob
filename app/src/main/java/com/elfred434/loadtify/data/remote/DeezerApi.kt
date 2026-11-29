@@ -1,5 +1,6 @@
 package com.elfred434.loadtify.data.remote
 
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedCollection
@@ -55,16 +56,25 @@ object DeezerApi {
         withContext(Dispatchers.IO) {
             runCatching {
                 val encoded = URLEncoder.encode(query.trim(), "UTF-8")
-                val root = getJson("https://api.deezer.com/search/album?q=$encoded&limit=$limit")
+                val fetchCount = (limit * 2).coerceAtMost(30)
+                val root = getJson("https://api.deezer.com/search/album?q=$encoded&limit=$fetchCount")
                 val data = root["data"] as? JsonArray ?: return@withContext emptyList()
                 data.mapNotNull { el ->
                     val obj = el as? JsonObject ?: return@mapNotNull null
                     val id = obj.str("id")
                     val title = obj.str("title")
                     if (id.isBlank() || title.isBlank()) return@mapNotNull null
+                    val recordType = obj.str("record_type").ifBlank { "album" }
+                    val nbTracks = obj.int("nb_tracks") ?: 0
+                    // Never classify Singles (e.g. "HAUNTED" by Chris Grey) as Albums!
+                    if (recordType.equals("single", ignoreCase = true) ||
+                        nbTracks == 1 ||
+                        ReleaseClassifier.isSingleTitleMarker(title)
+                    ) {
+                        return@mapNotNull null
+                    }
                     val artist = (obj["artist"] as? JsonObject)?.str("name").orEmpty()
                     val cover = obj.str("cover_xl").ifBlank { obj.str("cover_big") }.ifBlank { obj.str("cover_medium") }
-                    val recordType = obj.str("record_type").ifBlank { "album" }
                     ResolvedAlbumCard(
                         id = "deezer:album:$id",
                         title = title,
@@ -73,7 +83,7 @@ object DeezerApi {
                         recordType = recordType,
                         sourceUrl = "https://www.deezer.com/album/$id"
                     )
-                }
+                }.take(limit)
             }.getOrDefault(emptyList())
         }
 
@@ -209,12 +219,13 @@ object DeezerApi {
             "album" -> {
                 val obj = getJson("https://api.deezer.com/album/$id")
                 val title = obj.str("title").ifBlank { "Album Deezer" }
+                val recordType = obj.str("record_type") // "single", "ep", "album", "compile"
                 val cover = obj.str("cover_xl").ifBlank { obj.str("cover_big") }
                 val albumArtist = (obj["artist"] as? JsonObject)?.str("name").orEmpty()
                 val year = obj.str("release_date").take(4)
                 val data = (obj["tracks"] as? JsonObject)?.get("data") as? JsonArray
                     ?: JsonArray(emptyList())
-                val tracks = data.mapIndexedNotNull { idx, item ->
+                val rawTracks = data.mapIndexedNotNull { idx, item ->
                     val row = item as? JsonObject ?: return@mapIndexedNotNull null
                     parseTrackRow(
                         row,
@@ -225,8 +236,19 @@ object DeezerApi {
                         fallbackTrackNum = idx + 1
                     )
                 }
+                val classifiedKind = ReleaseClassifier.classifyCollectionKind(
+                    rawKind = "album",
+                    collectionTitle = title,
+                    tracks = rawTracks,
+                    explicitRecordType = recordType
+                )
+                val tracks = if (classifiedKind == "track") {
+                    rawTracks.map { it.copy(album = "") }
+                } else {
+                    rawTracks
+                }
                 ResolvedCollection(
-                    kind = "album",
+                    kind = classifiedKind,
                     title = title,
                     subtitle = albumArtist,
                     coverUrl = cover,
@@ -276,23 +298,31 @@ object DeezerApi {
                     (item as? JsonObject)?.let { parseTrackRow(it, fallbackCover = "") }
                 }
                 val albumsResp = runCatching {
-                    getJson("https://api.deezer.com/artist/$id/albums?limit=16")
+                    getJson("https://api.deezer.com/artist/$id/albums?limit=30")
                 }.getOrNull()
                 val albums = ((albumsResp?.get("data") as? JsonArray) ?: JsonArray(emptyList()))
                     .mapNotNull { el ->
                         val a = el as? JsonObject ?: return@mapNotNull null
                         val aid = a.str("id")
                         val atitle = a.str("title")
+                        val rType = a.str("record_type").ifBlank { "album" }
+                        val nb = a.int("nb_tracks") ?: 0
                         if (aid.isBlank() || atitle.isBlank()) return@mapNotNull null
+                        if (rType.equals("single", ignoreCase = true) ||
+                            nb == 1 ||
+                            ReleaseClassifier.isSingleTitleMarker(atitle)
+                        ) {
+                            return@mapNotNull null
+                        }
                         ResolvedAlbumCard(
                             id = "deezer:album:$aid",
                             title = atitle,
                             artist = name,
                             coverUrl = a.str("cover_xl").ifBlank { a.str("cover_big") },
-                            recordType = a.str("record_type").ifBlank { "album" },
+                            recordType = rType,
                             sourceUrl = "https://www.deezer.com/album/$aid"
                         )
-                    }
+                    }.take(16)
 
                 ResolvedCollection(
                     kind = "artist",

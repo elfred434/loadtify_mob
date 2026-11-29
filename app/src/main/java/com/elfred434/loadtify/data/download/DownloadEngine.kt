@@ -27,6 +27,7 @@ import com.elfred434.loadtify.data.remote.ReleaseArtworkMatch
 import com.elfred434.loadtify.data.remote.SpotifyResolver
 import com.elfred434.loadtify.data.remote.YouTubeMusicClient
 import com.elfred434.loadtify.model.AudioFormat
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedTrack
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
@@ -180,7 +181,8 @@ class DownloadEngine(
     suspend fun enqueueTrack(
         track: ResolvedTrack,
         overrideFormat: AudioFormat? = null,
-        targetPlaylistId: Long? = null
+        targetPlaylistId: Long? = null,
+        releaseCategory: String = ReleaseClassifier.CATEGORY_SINGLE
     ): String {
         val settings = settingsStore.settingsFlow.first()
         val fmt = overrideFormat ?: settings.audioFormat
@@ -213,7 +215,8 @@ class DownloadEngine(
             format = fmt.id,
             status = DownloadStatus.QUEUED,
             progress = 0f,
-            statusMessage = "En attente…"
+            statusMessage = "En attente…",
+            releaseCategory = releaseCategory
         )
         dao.upsertTask(entity)
         processQueue()
@@ -222,11 +225,13 @@ class DownloadEngine(
 
     /**
      * Enqueues a list of tracks while strictly preserving each song's individual
-     * release cover & album (never stamping a playlist cover onto tracks).
+     * release cover & album (never stamping a playlist cover onto tracks) and
+     * recording its category (`playlist`, `album`, or `single`).
      */
     suspend fun enqueueCollection(
         tracks: List<ResolvedTrack>,
-        targetPlaylistId: Long? = null
+        targetPlaylistId: Long? = null,
+        releaseCategory: String = ReleaseClassifier.CATEGORY_SINGLE
     ): Int {
         if (tracks.isEmpty()) return 0
         val settings = settingsStore.settingsFlow.first()
@@ -238,6 +243,17 @@ class DownloadEngine(
                 if (targetPlaylistId != null) {
                     dao.addTrackToPlaylist(
                         PlaylistTrackCrossRef(playlistId = targetPlaylistId, trackId = existing.id)
+                    )
+                }
+                if (releaseCategory == ReleaseClassifier.CATEGORY_ALBUM &&
+                    existing.releaseCategory != ReleaseClassifier.CATEGORY_ALBUM
+                ) {
+                    dao.upsertTrack(
+                        existing.copy(
+                            album = track.album.ifBlank { existing.album },
+                            albumArtist = track.albumArtist.ifBlank { existing.albumArtist },
+                            releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
+                        )
                     )
                 }
                 continue
@@ -268,7 +284,8 @@ class DownloadEngine(
                 format = fmt.id,
                 status = DownloadStatus.QUEUED,
                 progress = 0f,
-                statusMessage = "En attente…"
+                statusMessage = "En attente…",
+                releaseCategory = releaseCategory
             )
             dao.upsertTask(entity)
             count++
@@ -446,7 +463,15 @@ class DownloadEngine(
                 .ifBlank { trackId }
             val finalFile = File(tracksDir, "${safeFileBase}_${trackId.take(6)}.${format.extension}")
 
-            val resolvedAlbum = artwork.albumName.ifBlank { "${task.title} - Single" }
+            // Only retain an album name when it represents an actual multi-song album, never a self-titled Single!
+            val resolvedAlbum = if (task.releaseCategory == ReleaseClassifier.CATEGORY_ALBUM) {
+                artwork.albumName.trim()
+            } else {
+                artwork.albumName.trim().takeUnless {
+                    ReleaseClassifier.isSingleTitleMarker(it) ||
+                        ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(task.title)
+                }.orEmpty()
+            }
             val resolvedAlbumArtist = artwork.albumArtist.ifBlank { task.artist }
             val resolvedTrackNum = artwork.trackNumber
             val resolvedYear = artwork.releaseYear
@@ -503,7 +528,8 @@ class DownloadEngine(
                 liked = false,
                 syncedLyrics = lyrics.synced,
                 plainLyrics = lyrics.plain,
-                sourceUrl = task.sourceUrl
+                sourceUrl = task.sourceUrl,
+                releaseCategory = task.releaseCategory.ifBlank { ReleaseClassifier.CATEGORY_SINGLE }
             )
             dao.upsertTrack(savedTrack)
 
@@ -907,7 +933,15 @@ class DownloadEngine(
 
                 val audioFile = File(track.filePath)
                 val format = AudioFormat.fromId(track.format)
-                val updatedAlbum = release.albumName.ifBlank { track.album }
+                val candidateAlbum = release.albumName.ifBlank { track.album }
+                val updatedAlbum = if (track.releaseCategory == ReleaseClassifier.CATEGORY_ALBUM) {
+                    candidateAlbum
+                } else {
+                    candidateAlbum.takeUnless {
+                        ReleaseClassifier.isSingleTitleMarker(it) ||
+                            ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title)
+                    }.orEmpty()
+                }
                 val updatedAlbumArtist = release.albumArtist.ifBlank { track.albumArtist.ifBlank { track.artist } }
 
                 if (audioFile.exists() && format != AudioFormat.OPUS) {

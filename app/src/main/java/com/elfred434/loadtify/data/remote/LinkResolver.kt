@@ -1,5 +1,6 @@
 package com.elfred434.loadtify.data.remote
 
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
 import com.yausername.youtubedl_android.YoutubeDL
@@ -38,6 +39,9 @@ object LinkResolver {
     )
     private val YT_LIST_ID_REGEX = Regex(
         """[?&]list=([A-Za-z0-9_-]+)"""
+    )
+    private val YT_BROWSE_ID_REGEX = Regex(
+        """/browse/(MPREb_[A-Za-z0-9_-]+|VL[A-Za-z0-9_-]+)"""
     )
 
     fun extractUrlOrNull(input: String): String? {
@@ -89,9 +93,13 @@ object LinkResolver {
     ): ResolvedCollection = withContext(Dispatchers.IO) {
         val isSoundCloud = url.contains("soundcloud.com", ignoreCase = true)
         val videoId = if (!isSoundCloud) YT_VIDEO_ID_REGEX.find(url)?.groupValues?.get(1).orEmpty() else ""
-        val listId = if (!isSoundCloud) YT_LIST_ID_REGEX.find(url)?.groupValues?.get(1).orEmpty() else ""
+        val listId = if (!isSoundCloud) {
+            YT_LIST_ID_REGEX.find(url)?.groupValues?.get(1)
+                ?: YT_BROWSE_ID_REGEX.find(url)?.groupValues?.get(1)
+                ?: ""
+        } else ""
 
-        // 1. Fast ~300ms YouTube / YouTube Music playlist resolution via InnerTube
+        // 1. Fast ~300ms YouTube / YouTube Music playlist, album, or browse release via InnerTube
         if (listId.isNotBlank() && videoId.isBlank()) {
             val fastPlaylist = YouTubeMusicClient.resolvePlaylistFast(listId, url)
             if (fastPlaylist != null && fastPlaylist.tracks.isNotEmpty()) {
@@ -149,7 +157,10 @@ object LinkResolver {
                     source = "youtube",
                     title = title,
                     artist = artist,
-                    album = release?.albumName.orEmpty(),
+                    album = release?.albumName?.takeUnless {
+                        ReleaseClassifier.isSingleTitleMarker(it) ||
+                            ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(title)
+                    }.orEmpty(),
                     albumArtist = release?.albumArtist?.ifBlank { artist } ?: artist,
                     trackNumber = release?.trackNumber ?: 0,
                     releaseYear = release?.releaseYear.orEmpty(),

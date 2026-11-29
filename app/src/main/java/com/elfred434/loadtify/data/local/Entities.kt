@@ -35,14 +35,17 @@ data class TrackEntity(
     val plainLyrics: String = "",
     val sourceUrl: String = "",
     val addedAt: Long = System.currentTimeMillis(),
-    val playCount: Int = 0
+    val playCount: Int = 0,
+    val releaseCategory: String = ""
 )
 
 @Entity(tableName = "playlists")
 data class PlaylistEntity(
     @PrimaryKey(autoGenerate = true) val playlistId: Long = 0L,
     val name: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val coverUrl: String = "",
+    val sourceUrl: String = ""
 )
 
 @Entity(
@@ -102,5 +105,6 @@ data class DownloadTaskEntity(
     val statusMessage: String = "En attente…",
     val outputTrackId: String = "",
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val releaseCategory: String = "single"
 )

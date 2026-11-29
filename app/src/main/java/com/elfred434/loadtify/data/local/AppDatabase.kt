@@ -9,6 +9,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -54,6 +56,21 @@ interface LibraryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
+
+    @Query(
+        "SELECT * FROM playlists WHERE (:sourceUrl != '' AND sourceUrl = :sourceUrl) OR LOWER(name) = LOWER(:name) ORDER BY playlistId ASC LIMIT 1"
+    )
+    suspend fun findExistingPlaylist(sourceUrl: String, name: String): PlaylistEntity?
+
+    @Query(
+        "UPDATE playlists SET name = :name, coverUrl = :coverUrl, sourceUrl = :sourceUrl WHERE playlistId = :playlistId"
+    )
+    suspend fun updatePlaylistMetadata(
+        playlistId: Long,
+        name: String,
+        coverUrl: String,
+        sourceUrl: String
+    )
 
     @Query("UPDATE playlists SET name = :newName WHERE playlistId = :playlistId")
     suspend fun renamePlaylist(playlistId: Long, newName: String)
@@ -124,7 +141,7 @@ interface LibraryDao {
         PlaylistTrackCrossRef::class,
         DownloadTaskEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -134,6 +151,15 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var instance: AppDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN releaseCategory TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN releaseCategory TEXT NOT NULL DEFAULT 'single'")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN coverUrl TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE playlists ADD COLUMN sourceUrl TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -141,6 +167,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "loadtify_library.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

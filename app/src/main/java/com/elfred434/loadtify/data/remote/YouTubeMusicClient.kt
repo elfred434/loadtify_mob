@@ -1,5 +1,6 @@
 package com.elfred434.loadtify.data.remote
 
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
 import kotlinx.coroutines.Dispatchers
@@ -194,9 +195,11 @@ object YouTubeMusicClient {
      */
     suspend fun resolvePlaylistFast(listId: String, sourceUrl: String): ResolvedCollection? =
         withContext(Dispatchers.IO) {
-            val cleanListId = listId.removePrefix("VL").trim()
-            if (cleanListId.isBlank()) return@withContext null
-            val browseId = "VL$cleanListId"
+            val trimmedId = listId.trim()
+            if (trimmedId.isBlank()) return@withContext null
+            val isMpreb = trimmedId.startsWith("MPREb_")
+            val cleanListId = if (isMpreb) trimmedId else trimmedId.removePrefix("VL")
+            val browseId = if (isMpreb) cleanListId else "VL$cleanListId"
 
             val bodyJson = """
                 {
@@ -234,14 +237,19 @@ object YouTubeMusicClient {
             collectRenderers(root, "musicResponsiveListItemRenderer", renderers)
             if (renderers.isEmpty()) return@withContext null
 
-            // Extract playlist header title & cover
+            // Extract header title, subtitle ("Single", "Album", "EP") & cover
             val headers = mutableListOf<JsonObject>()
             collectRenderers(root, "musicResponsiveHeaderRenderer", headers)
             collectRenderers(root, "musicDetailHeaderRenderer", headers)
             val headerObj = headers.firstOrNull()
-            val playlistTitle = headerObj?.let { extractFirstRunText(it["title"]) }
-                ?.takeIf { it.isNotBlank() }
-                ?: "Playlist YouTube Music"
+            val headerSubtitle = headerObj?.let { extractFirstRunText(it["subtitle"]) }.orEmpty()
+            val explicitType = when {
+                headerSubtitle.equals("Single", ignoreCase = true) -> "single"
+                headerSubtitle.equals("Album", ignoreCase = true) ||
+                    headerSubtitle.equals("EP", ignoreCase = true) -> "album"
+                else -> ""
+            }
+            val headerTitle = headerObj?.let { extractFirstRunText(it["title"]) }.orEmpty()
             val playlistCover = headerObj?.let { extractLargestThumb(it) }.orEmpty()
 
             val rawTracks = renderers.mapIndexedNotNull { idx, item ->
@@ -298,14 +306,47 @@ object YouTubeMusicClient {
                 }.awaitAll()
             }
 
+            val fallbackTitle = enrichedTracks.firstOrNull()?.album?.takeIf {
+                it.isNotBlank() && (cleanListId.startsWith("OLAK5uy_") || isMpreb)
+            } ?: if (cleanListId.startsWith("OLAK5uy_") || isMpreb) {
+                enrichedTracks.firstOrNull()?.title.orEmpty()
+            } else {
+                "Playlist YouTube Music"
+            }
+            val finalTitle = headerTitle.ifBlank { fallbackTitle }.ifBlank { "Playlist YouTube Music" }
+
+            val classifiedKind = ReleaseClassifier.classifyCollectionKind(
+                rawKind = "playlist",
+                collectionTitle = finalTitle,
+                tracks = enrichedTracks,
+                explicitRecordType = explicitType,
+                listId = cleanListId
+            )
+
+            val finalTracks = when (classifiedKind) {
+                "track" -> enrichedTracks.map { it.copy(album = "") }
+                "album" -> enrichedTracks.mapIndexed { idx, t ->
+                    t.copy(
+                        album = t.album.ifBlank { finalTitle },
+                        trackNumber = if (t.trackNumber > 0) t.trackNumber else idx + 1
+                    )
+                }
+                else -> enrichedTracks
+            }
+            val finalSubtitle = if (classifiedKind == "playlist") {
+                "YouTube Music"
+            } else {
+                finalTracks.firstOrNull()?.artist?.ifBlank { "YouTube Music" } ?: "YouTube Music"
+            }
+
             ResolvedCollection(
-                kind = "playlist",
-                title = playlistTitle,
-                subtitle = "YouTube Music",
-                coverUrl = playlistCover.ifBlank { enrichedTracks.firstOrNull()?.coverUrl.orEmpty() },
+                kind = classifiedKind,
+                title = finalTitle,
+                subtitle = finalSubtitle,
+                coverUrl = playlistCover.ifBlank { finalTracks.firstOrNull()?.coverUrl.orEmpty() },
                 source = "YouTube",
                 sourceUrl = sourceUrl,
-                tracks = enrichedTracks
+                tracks = finalTracks
             )
         }
 

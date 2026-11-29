@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.data.local.PlaylistWithTracks
 import com.elfred434.loadtify.data.local.TrackEntity
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.player.PlayerUiState
 import com.elfred434.loadtify.ui.components.AddToPlaylistDialog
 import com.elfred434.loadtify.ui.components.AnimatedEqualizerBars
@@ -172,17 +173,7 @@ fun LibraryScreen(
     }
 
     val albumsGrouped = remember(filteredTracks) {
-        filteredTracks
-            .groupBy { t ->
-                val cleanAlbum = t.album.trim().ifBlank { "${t.title} - Single" }
-                val primaryArtist = t.albumArtist.ifBlank { t.artist }.substringBefore(",").trim().lowercase()
-                cleanAlbum to primaryArtist
-            }
-            .entries
-            .map { (key, list) ->
-                val displayArtist = list.first().albumArtist.ifBlank { list.first().artist }
-                Triple(key.first, displayArtist, list)
-            }
+        ReleaseClassifier.groupLibraryAlbums(filteredTracks)
     }
 
     val artistsGrouped = remember(filteredTracks) {
@@ -684,7 +675,9 @@ fun LibraryScreen(
                                                 title = pl.playlist.name,
                                                 subtitle = "${pl.tracks.size} titre${if (pl.tracks.size > 1) "s" else ""}",
                                                 coverPath = if (mosaic.size < 2) pl.tracks.firstOrNull()?.coverPath.orEmpty() else "",
-                                                coverUrl = if (mosaic.size < 2) pl.tracks.firstOrNull()?.coverUrl.orEmpty() else "",
+                                                coverUrl = if (mosaic.size < 2) {
+                                                    pl.playlist.coverUrl.ifBlank { pl.tracks.firstOrNull()?.coverUrl.orEmpty() }
+                                                } else "",
                                                 mosaicCovers = mosaic,
                                                 onClick = { detail = LibraryDetail.Playlist(pl.playlist.playlistId) },
                                                 onPlayClick = if (pl.tracks.isNotEmpty()) {
@@ -858,7 +851,7 @@ private fun LibrarySongRow(
                 FormatPill(track.format)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+                    text = ReleaseClassifier.formatTrackRowSubtitle(track),
                     fontSize = 12.sp,
                     color = NocturneMuted,
                     maxLines = 1,

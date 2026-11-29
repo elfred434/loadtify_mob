@@ -244,7 +244,7 @@ fun LinkScreen(
                     "playlist" -> "Playlist"
                     "album" -> "Album"
                     "artist" -> "Artiste"
-                    else -> "Titre"
+                    else -> "Titre simple"
                 }
             )
             val provider = when (col.source.lowercase()) {
@@ -254,7 +254,7 @@ fun LinkScreen(
                 "soundcloud" -> "SoundCloud"
                 else -> ""
             }
-            if (provider.isNotBlank()) append(" $provider")
+            if (provider.isNotBlank()) append(" · $provider")
         }
 
         val subtitle = listOfNotNull(
@@ -279,8 +279,26 @@ fun LinkScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    // Primary Download All / New button
+                    // Primary Download All / New button with explicit category wording
                     if (newCount > 0) {
+                        val primaryLabel = when (col.kind) {
+                            "playlist" -> if (newCount == allTracks.size) {
+                                "Télécharger la playlist (${allTracks.size})"
+                            } else {
+                                "Télécharger $newCount nouveaux (Playlist)"
+                            }
+                            "album" -> if (newCount == allTracks.size) {
+                                "Télécharger l’album (${allTracks.size})"
+                            } else {
+                                "Télécharger $newCount nouveaux (Album)"
+                            }
+                            "artist" -> "Tout télécharger ($newCount)"
+                            else -> if (allTracks.size <= 1) {
+                                "Télécharger le titre"
+                            } else {
+                                "Télécharger le single ($newCount)"
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .height(40.dp)
@@ -298,11 +316,7 @@ fun LinkScreen(
                             )
                             Spacer(Modifier.width(7.dp))
                             Text(
-                                text = if (newCount == allTracks.size) {
-                                    "Tout télécharger (${allTracks.size})"
-                                } else {
-                                    "Télécharger $newCount nouveaux"
-                                },
+                                text = primaryLabel,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White

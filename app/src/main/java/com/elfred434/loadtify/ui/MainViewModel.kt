@@ -22,6 +22,7 @@ import com.elfred434.loadtify.data.update.AppReleaseInfo
 import com.elfred434.loadtify.data.update.AppUpdater
 import com.elfred434.loadtify.data.update.UpdateCheckResult
 import com.elfred434.loadtify.model.AudioFormat
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedCollection
@@ -152,6 +153,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _navigationRequest = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val navigationRequest: SharedFlow<String> = _navigationRequest
 
+    @Volatile
+    private var pendingNavigationRoute: String? = null
+
+    fun consumePendingRoute(): String? {
+        val route = pendingNavigationRoute
+        pendingNavigationRoute = null
+        return route
+    }
+
+    private fun requestNavigation(route: String) {
+        pendingNavigationRoute = route
+        _navigationRequest.tryEmit(route)
+    }
+
     init {
         viewModelScope.launch {
             allTracks.collect { tracks ->
@@ -179,7 +194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (LinkResolver.looksLikeSupportedLink(trimmed)) {
             openLink(trimmed)
         } else {
-            _navigationRequest.tryEmit("search")
+            requestNavigation("search")
             executeSearch(trimmed)
         }
     }
@@ -195,7 +210,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _isResolvingLink.value = true
         _linkError.value = null
         _activeCollection.value = null
-        _navigationRequest.tryEmit("link")
+        requestNavigation("link")
 
         viewModelScope.launch {
             runCatching {
@@ -337,7 +352,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _similarSeedTitle.value = track.title
         _similarSeedArtist.value = track.artist
         _similarSeedCoverUrl.value = track.coverUrl
-        _navigationRequest.tryEmit("similar")
+        requestNavigation("similar")
         fetchSimilarInternal(artist = track.artist, title = track.title)
     }
 
@@ -345,7 +360,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _similarSeedTitle.value = track.title
         _similarSeedArtist.value = track.artist
         _similarSeedCoverUrl.value = track.coverPath.ifBlank { track.coverUrl }
-        _navigationRequest.tryEmit("similar")
+        requestNavigation("similar")
         fetchSimilarInternal(artist = track.artist, title = track.title)
     }
 
@@ -384,6 +399,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun ensureLocalPlaylistForCollection(collection: ResolvedCollection): Long {
+        val cleanName = collection.title.trim().ifBlank { "Playlist importée" }
+        val existing = dao.findExistingPlaylist(
+            sourceUrl = collection.sourceUrl.trim(),
+            name = cleanName
+        )
+        return if (existing != null) {
+            dao.updatePlaylistMetadata(
+                playlistId = existing.playlistId,
+                name = cleanName,
+                coverUrl = collection.coverUrl.ifBlank { existing.coverUrl },
+                sourceUrl = collection.sourceUrl.ifBlank { existing.sourceUrl }
+            )
+            existing.playlistId
+        } else {
+            dao.insertPlaylist(
+                PlaylistEntity(
+                    name = cleanName,
+                    coverUrl = collection.coverUrl,
+                    sourceUrl = collection.sourceUrl
+                )
+            )
+        }
+    }
+
     // --- Downloads ---
     fun enqueueDownload(track: ResolvedTrack) {
         viewModelScope.launch {
@@ -392,15 +432,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _snackbarEvents.emit("« ${track.title} » est déjà dans votre bibliothèque")
                 return@launch
             }
-            downloadEngine.enqueueTrack(track)
-            _snackbarEvents.emit("Ajouté à la file : ${track.title}")
+            downloadEngine.enqueueTrack(
+                track = track,
+                releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
+            )
+            _snackbarEvents.emit("Titre simple ajouté à la file : ${track.title}")
+        }
+    }
+
+    fun enqueueSingleFromActiveCollection(track: ResolvedTrack) {
+        val col = _activeCollection.value
+        if (col == null) {
+            enqueueDownload(track)
+            return
+        }
+        enqueueSelectionFromCollection(col, listOf(track))
+    }
+
+    fun enqueueSelectionFromActiveCollection(tracks: List<ResolvedTrack>) {
+        val col = _activeCollection.value
+        if (col == null) {
+            enqueueTrackList(tracks)
+            return
+        }
+        enqueueSelectionFromCollection(col, tracks)
+    }
+
+    private fun enqueueSelectionFromCollection(
+        collection: ResolvedCollection,
+        tracks: List<ResolvedTrack>
+    ) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            val category = ReleaseClassifier.releaseCategoryForCollectionKind(collection.kind)
+            val targetPlaylistId = if (collection.kind == "playlist") {
+                ensureLocalPlaylistForCollection(collection)
+            } else null
+
+            val queued = downloadEngine.enqueueCollection(
+                tracks = tracks,
+                targetPlaylistId = targetPlaylistId,
+                releaseCategory = category
+            )
+            val msg = when {
+                collection.kind == "playlist" && queued > 0 ->
+                    "Playlist « ${collection.title} » · $queued titre(s) en téléchargement"
+                collection.kind == "playlist" ->
+                    "Playlist « ${collection.title} » mise à jour dans vos Playlists"
+                collection.kind == "album" && queued > 0 ->
+                    "Album « ${collection.title} » · $queued titre(s) en téléchargement"
+                queued == 0 ->
+                    "Déjà dans votre bibliothèque"
+                tracks.size == 1 ->
+                    "Titre simple ajouté : ${tracks.first().title}"
+                else ->
+                    "$queued titre(s) ajouté(s) à la file"
+            }
+            _snackbarEvents.emit(msg)
         }
     }
 
     fun enqueueTrackList(tracks: List<ResolvedTrack>) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
-            val queued = downloadEngine.enqueueCollection(tracks)
+            val queued = downloadEngine.enqueueCollection(
+                tracks = tracks,
+                releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
+            )
             if (queued == 0) {
                 _snackbarEvents.emit("Ces titres sont déjà dans votre bibliothèque")
             } else {
@@ -410,20 +508,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun enqueueCollection(collection: ResolvedCollection) {
-        enqueueTrackList(collection.tracks)
+        enqueueSelectionFromCollection(collection, collection.tracks)
     }
 
     fun addCollectionToPlaylists(collection: ResolvedCollection) {
         viewModelScope.launch {
-            val cleanName = collection.title.trim().ifBlank { "Playlist importée" }
-            val playlistId = dao.insertPlaylist(PlaylistEntity(name = cleanName))
+            val playlistId = ensureLocalPlaylistForCollection(collection)
             val queued = downloadEngine.enqueueCollection(
                 tracks = collection.tracks,
-                targetPlaylistId = playlistId
+                targetPlaylistId = playlistId,
+                releaseCategory = ReleaseClassifier.CATEGORY_PLAYLIST
             )
             _snackbarEvents.emit(
                 buildString {
-                    append("Playlist « $cleanName » créée")
+                    append("Playlist « ${collection.title} » enregistrée dans Playlists")
                     if (queued > 0) append(" · $queued titre(s) en téléchargement")
                 }
             )

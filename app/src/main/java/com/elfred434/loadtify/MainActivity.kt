@@ -83,11 +83,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             val urlRegex = Regex("https?://\\S+")
             val extractedUrl = urlRegex.find(sharedText)?.value ?: sharedText.trim()
             if (extractedUrl.isNotBlank()) {
+                intent.removeExtra(Intent.EXTRA_TEXT)
                 viewModel.handleSharedText(extractedUrl)
             }
         }
@@ -140,7 +141,11 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
     }
 
     LaunchedEffect(Unit) {
+        viewModel.consumePendingRoute()?.let { route ->
+            navigateTo(route)
+        }
         viewModel.navigationRequest.collect { route ->
+            viewModel.consumePendingRoute()
             navigateTo(route)
         }
     }
@@ -292,8 +297,8 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                         currentRoute = if (previousRoute == "link") "home" else previousRoute
                     },
                     onRetry = viewModel::retryCurrentLink,
-                    onDownloadSingle = viewModel::enqueueDownload,
-                    onDownloadSelection = viewModel::enqueueTrackList,
+                    onDownloadSingle = viewModel::enqueueSingleFromActiveCollection,
+                    onDownloadSelection = viewModel::enqueueSelectionFromActiveCollection,
                     onDownloadAllNew = viewModel::enqueueCollection,
                     onAddCollectionToPlaylists = viewModel::addCollectionToPlaylists,
                     onPreviewTrack = { viewModel.player.togglePreview(it) },

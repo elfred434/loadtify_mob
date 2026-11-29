@@ -58,6 +58,7 @@ import com.elfred434.loadtify.data.local.DownloadTaskEntity
 import com.elfred434.loadtify.data.local.PlaylistWithTracks
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.LinkResolver
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedTrack
 import com.elfred434.loadtify.player.PlayerUiState
 import com.elfred434.loadtify.ui.components.CoverArtwork
@@ -127,7 +128,7 @@ fun HomeScreen(
     }
 
     val albumsCount = remember(libraryTracks) {
-        libraryTracks.map { it.album.lowercase().trim() }.distinct().size
+        ReleaseClassifier.groupLibraryAlbums(libraryTracks).size
     }
     val artistsCount = remember(libraryTracks) {
         libraryTracks.map { it.artist.lowercase().trim() }.distinct().size
@@ -640,7 +641,11 @@ fun HomeScreen(
                         Box(modifier = Modifier.weight(1f)) {
                             DowntifyMediaTile(
                                 title = pl.playlist.name,
-                                subtitle = "${pl.tracks.size} titres",
+                                subtitle = "${pl.tracks.size} titre${if (pl.tracks.size > 1) "s" else ""}",
+                                coverPath = if (mosaic.size < 2) pl.tracks.firstOrNull()?.coverPath.orEmpty() else "",
+                                coverUrl = if (mosaic.size < 2) {
+                                    pl.playlist.coverUrl.ifBlank { pl.tracks.firstOrNull()?.coverUrl.orEmpty() }
+                                } else "",
                                 mosaicCovers = mosaic,
                                 onClick = onNavigateLibrary,
                                 onPlayClick = if (pl.tracks.isNotEmpty()) {
