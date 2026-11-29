@@ -98,7 +98,7 @@ object GeniusClient {
         RegexOption.IGNORE_CASE
     )
     private val BR_OR_BLOCK_END_REGEX = Regex(
-        """<(?:br\s*/?|/p|/div|/li|/h[1-6]|/blockquote|/section)\s*>""",
+        """<(?:br\s*/?|/p|/div|/li|/h[1-6]|/blockquote|/section)\s*>\s*\r?\n?""",
         RegexOption.IGNORE_CASE
     )
     private val ANY_HTML_TAG_REGEX = Regex("""<[^>]+>""")
@@ -429,7 +429,10 @@ object GeniusClient {
                 outLines.add("")
             }
             if (line.isBlank()) {
-                if (outLines.isNotEmpty() && outLines.last().isNotBlank()) {
+                if (outLines.isNotEmpty() &&
+                    outLines.last().isNotBlank() &&
+                    !SECTION_HEADER_LINE_REGEX.matches(outLines.last())
+                ) {
                     outLines.add("")
                 }
             } else {
