@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.data.local.DownloadTaskEntity
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedTrack
@@ -280,11 +281,15 @@ fun SearchScreen(
             val tracksToShow = if (activeFilter == "all") searchTracks.take(6) else searchTracks
             items(tracksToShow, key = { "${it.id}_${it.title}_${it.artist}" }) { track ->
                 val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
+                val isPlayingRow = playerState.isPlaying && (
+                    playerState.previewTrack?.contentKey == track.contentKey ||
+                        playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == track.contentKey } == true
+                    )
                 ResolvedTrackRow(
                     track = track,
                     isDownloaded = downloadedKeys.contains(key),
                     activeTask = taskByKey[key],
-                    isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
+                    isPreviewPlaying = isPlayingRow,
                     onPreviewToggle = { onPreviewTrack(track) },
                     onFindSimilar = onFindSimilar,
                     onDownload = { onDownloadSingle(track) }
@@ -329,6 +334,7 @@ fun SearchScreen(
                                 title = album.title,
                                 subtitle = album.artist,
                                 coverUrl = album.coverUrl,
+                                typeBadge = ReleaseClassifier.releaseTypeBadgeLabel(album.recordType),
                                 onClick = { onOpenAlbum(album) }
                             )
                         }

@@ -83,6 +83,9 @@ class DownloadEngine(
     @Volatile
     private var engineReady = false
 
+    private val _isQueuePaused = MutableStateFlow(false)
+    val isQueuePaused: StateFlow<Boolean> = _isQueuePaused
+
     private val _ytDlpVersion = MutableStateFlow("Moteur Turbo actif")
     val ytDlpVersion: StateFlow<String> = _ytDlpVersion
 
@@ -216,7 +219,8 @@ class DownloadEngine(
             status = DownloadStatus.QUEUED,
             progress = 0f,
             statusMessage = "En attente…",
-            releaseCategory = releaseCategory
+            releaseCategory = releaseCategory,
+            targetPlaylistId = targetPlaylistId ?: 0L
         )
         dao.upsertTask(entity)
         processQueue()
@@ -285,7 +289,8 @@ class DownloadEngine(
                 status = DownloadStatus.QUEUED,
                 progress = 0f,
                 statusMessage = "En attente…",
-                releaseCategory = releaseCategory
+                releaseCategory = releaseCategory,
+                targetPlaylistId = targetPlaylistId ?: 0L
             )
             dao.upsertTask(entity)
             count++
@@ -348,16 +353,24 @@ class DownloadEngine(
         next
     }
 
+    fun setQueuePaused(paused: Boolean) {
+        _isQueuePaused.value = paused
+        if (!paused) {
+            processQueue()
+        }
+    }
+
     /**
      * Launches up to `MAX_CONCURRENT_DOWNLOADS` (3) parallel workers so playlists
      * download 3 songs simultaneously.
      */
     fun processQueue() {
+        if (_isQueuePaused.value) return
         repeat(MAX_CONCURRENT_DOWNLOADS) {
             scope.launch {
                 workerSemaphore.withPermit {
                     ensureInitialized()
-                    while (true) {
+                    while (!_isQueuePaused.value) {
                         val next = claimNextTask() ?: break
                         if (canceledIds.remove(next.taskId)) {
                             dao.updateTaskProgress(next.taskId, DownloadStatus.CANCELED, 0f, "Annulé")
@@ -533,8 +546,13 @@ class DownloadEngine(
             )
             dao.upsertTrack(savedTrack)
 
-            // Link to any target local playlist requested by "Ajouter aux playlists"
-            pendingPlaylistLinks.remove(task.taskId)?.forEach { pid ->
+            // Link to any target local playlist (persisted in Room + in-memory set)
+            val targetPids = LinkedHashSet<Long>()
+            if (task.targetPlaylistId > 0L) {
+                targetPids.add(task.targetPlaylistId)
+            }
+            pendingPlaylistLinks.remove(task.taskId)?.let { targetPids.addAll(it) }
+            targetPids.forEach { pid ->
                 dao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = pid, trackId = trackId))
             }
 

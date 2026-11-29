@@ -1,11 +1,20 @@
 package com.elfred434.loadtify.data.remote
 
+import com.elfred434.loadtify.model.ChartBundle
+import com.elfred434.loadtify.model.DiscoverBundle
+import com.elfred434.loadtify.model.DiscoverSuggestionArtist
 import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedCollection
+import com.elfred434.loadtify.model.ResolvedPlaylistCard
 import com.elfred434.loadtify.model.ResolvedTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -43,6 +52,324 @@ object DeezerApi {
             val data = root["data"] as? JsonArray ?: return@withContext emptyList()
             data.mapNotNull { (it as? JsonObject)?.let(::parseTrackRow) }
         }
+
+    /**
+     * 1:1 port of Downtify's `GET /api/discover/chart` (`ChartsView.vue`):
+     * Fetches the 4 live Deezer chart sections (`tracks`, `albums`, `artists`, `playlists`).
+     */
+    suspend fun fetchChart(limit: Int = 25): ChartBundle = withContext(Dispatchers.IO) {
+        val root = getJson("https://api.deezer.com/chart/0?limit=$limit")
+
+        val tracksArr = (root["tracks"] as? JsonObject)?.get("data") as? JsonArray ?: JsonArray(emptyList())
+        val tracks = tracksArr.mapNotNull { (it as? JsonObject)?.let(::parseTrackRow) }
+
+        val albumsArr = (root["albums"] as? JsonObject)?.get("data") as? JsonArray ?: JsonArray(emptyList())
+        val albums = albumsArr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id")
+            val title = obj.str("title")
+            if (id.isBlank() || title.isBlank()) return@mapNotNull null
+            val recordType = obj.str("record_type").ifBlank { "album" }
+            val nbTracks = obj.int("nb_tracks") ?: 0
+            if (recordType.equals("single", ignoreCase = true) ||
+                nbTracks == 1 ||
+                ReleaseClassifier.isSingleTitleMarker(title)
+            ) {
+                return@mapNotNull null
+            }
+            val artist = (obj["artist"] as? JsonObject)?.str("name").orEmpty()
+            val cover = obj.str("cover_xl").ifBlank { obj.str("cover_big") }.ifBlank { obj.str("cover_medium") }
+            ResolvedAlbumCard(
+                id = "deezer:album:$id",
+                title = title,
+                artist = artist,
+                coverUrl = cover,
+                recordType = recordType,
+                sourceUrl = "https://www.deezer.com/album/$id"
+            )
+        }
+
+        val artistsArr = (root["artists"] as? JsonObject)?.get("data") as? JsonArray ?: JsonArray(emptyList())
+        val artists = artistsArr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id")
+            val name = obj.str("name")
+            if (id.isBlank() || name.isBlank()) return@mapNotNull null
+            val pic = obj.str("picture_xl").ifBlank { obj.str("picture_big") }.ifBlank { obj.str("picture_medium") }
+            ResolvedArtistCard(
+                id = "deezer:artist:$id",
+                name = name,
+                pictureUrl = pic,
+                sourceUrl = "https://www.deezer.com/artist/$id"
+            )
+        }
+
+        val playlistsArr = (root["playlists"] as? JsonObject)?.get("data") as? JsonArray ?: JsonArray(emptyList())
+        val playlists = playlistsArr.mapNotNull { el ->
+            val obj = el as? JsonObject ?: return@mapNotNull null
+            val id = obj.str("id")
+            val title = obj.str("title")
+            if (id.isBlank() || title.isBlank()) return@mapNotNull null
+            val cover = obj.str("picture_xl").ifBlank { obj.str("picture_big") }.ifBlank { obj.str("picture_medium") }
+            val creator = (obj["user"] as? JsonObject)?.str("name").orEmpty()
+            val nb = obj.int("nb_tracks") ?: 0
+            ResolvedPlaylistCard(
+                id = "deezer:playlist:$id",
+                title = title,
+                subtitle = creator.ifBlank { "Deezer" },
+                coverUrl = cover,
+                trackCount = nb,
+                sourceUrl = "https://www.deezer.com/playlist/$id"
+            )
+        }
+
+        ChartBundle(
+            tracks = tracks,
+            albums = albums,
+            artists = artists,
+            playlists = playlists
+        )
+    }
+
+    /**
+     * Fetches related artists for `ArtistView.vue`'s `Artistes similaires` tab.
+     */
+    suspend fun fetchRelatedArtists(artistName: String, limit: Int = 10): List<ResolvedArtistCard> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val found = searchArtists(artistName, limit = 3)
+                    .firstOrNull { it.name.equals(artistName.trim(), ignoreCase = true) }
+                    ?: searchArtists(artistName, limit = 1).firstOrNull()
+                    ?: return@withContext emptyList()
+                val deezerId = found.id.removePrefix("deezer:artist:")
+                val root = getJson("https://api.deezer.com/artist/$deezerId/related?limit=$limit")
+                val data = root["data"] as? JsonArray ?: return@withContext emptyList()
+                data.mapNotNull { el ->
+                    val obj = el as? JsonObject ?: return@mapNotNull null
+                    val id = obj.str("id")
+                    val name = obj.str("name")
+                    if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                    val pic = obj.str("picture_xl").ifBlank { obj.str("picture_big") }.ifBlank { obj.str("picture_medium") }
+                    ResolvedArtistCard(
+                        id = "deezer:artist:$id",
+                        name = name,
+                        pictureUrl = pic,
+                        sourceUrl = "https://www.deezer.com/artist/$id"
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+
+    /**
+     * 1:1 port of Downtify's `POST /api/discover` + `POST /api/discover/collections/deezer`:
+     * Computes personalized artist suggestions ("Parce que vous écoutez …"), recommended albums,
+     * unheard albums from library artists, and "100% Artiste" playlists.
+     */
+    suspend fun buildPersonalizedDiscover(
+        seedArtists: List<String>,
+        ownedArtistKeys: Set<String>,
+        ownedAlbumKeys: Set<String>,
+        blockedArtistKeys: Set<String>
+    ): DiscoverBundle = withContext(Dispatchers.IO) {
+        if (seedArtists.isEmpty()) {
+            val chart = runCatching { fetchChart(limit = 16) }.getOrDefault(ChartBundle())
+            return@withContext DiscoverBundle(
+                recommendedAlbums = chart.albums.take(10),
+                playlists = chart.playlists.take(8),
+                fallbackTracks = chart.tracks.take(20)
+            )
+        }
+
+        coroutineScope {
+            val sem = Semaphore(5)
+            // 1. Resolve Deezer artist IDs for up to 5 top library artists
+            val resolvedSeeds = seedArtists.take(5).map { name ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        val hit = searchArtists(name, 3)
+                            .firstOrNull { it.name.equals(name, ignoreCase = true) }
+                            ?: searchArtists(name, 1).firstOrNull()
+                        if (hit != null) name to hit.id.removePrefix("deezer:artist:") else null
+                    }
+                }
+            }.awaitAll().filterNotNull()
+
+            if (resolvedSeeds.isEmpty()) {
+                val chart = runCatching { fetchChart(limit = 16) }.getOrDefault(ChartBundle())
+                return@coroutineScope DiscoverBundle(
+                    recommendedAlbums = chart.albums.take(10),
+                    playlists = chart.playlists.take(8),
+                    fallbackTracks = chart.tracks.take(20)
+                )
+            }
+
+            // 2. Fetch related artists for each seed
+            data class AccArtist(
+                val id: String,
+                val name: String,
+                val pic: String,
+                val reasons: MutableList<String>,
+                var score: Int
+            )
+            val suggestedMap = LinkedHashMap<String, AccArtist>()
+
+            val relatedBatches = resolvedSeeds.mapIndexed { seedRank, (seedName, deezerId) ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        runCatching {
+                            val root = getJson("https://api.deezer.com/artist/$deezerId/related?limit=10")
+                            val arr = root["data"] as? JsonArray ?: JsonArray(emptyList())
+                            Triple(seedName, seedRank, arr)
+                        }.getOrNull()
+                    }
+                }
+            }.awaitAll().filterNotNull()
+
+            for ((seedName, seedRank, arr) in relatedBatches) {
+                arr.forEachIndexed { idx, el ->
+                    val obj = el as? JsonObject ?: return@forEachIndexed
+                    val id = obj.str("id")
+                    val name = obj.str("name")
+                    val key = name.trim().lowercase()
+                    if (id.isBlank() || name.isBlank()) return@forEachIndexed
+                    if (key in ownedArtistKeys || key in blockedArtistKeys) return@forEachIndexed
+                    val pic = obj.str("picture_xl").ifBlank { obj.str("picture_big") }.ifBlank { obj.str("picture_medium") }
+                    val weight = (20 - seedRank * 3 - idx).coerceAtLeast(1)
+                    val entry = suggestedMap.getOrPut(key) {
+                        AccArtist(id = id, name = name, pic = pic, reasons = mutableListOf(), score = 0)
+                    }
+                    if (seedName !in entry.reasons) entry.reasons.add(seedName)
+                    entry.score += weight
+                }
+            }
+
+            val topSuggestedArtists = suggestedMap.values
+                .sortedByDescending { it.score }
+                .take(14)
+                .map {
+                    DiscoverSuggestionArtist(
+                        id = "deezer:artist:${it.id}",
+                        name = it.name,
+                        pictureUrl = it.pic,
+                        sourceUrl = "https://www.deezer.com/artist/${it.id}",
+                        because = it.reasons.take(2)
+                    )
+                }
+
+            // 3. Fetch top genuine albums from top 6 suggested artists + unheard albums from library seeds
+            val recAlbumsJobs = topSuggestedArtists.take(6).map { sug ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        val aid = sug.id.removePrefix("deezer:artist:")
+                        fetchArtistTopGenuineAlbums(
+                            deezerArtistId = aid,
+                            artistName = sug.name,
+                            ownedAlbumKeys = ownedAlbumKeys,
+                            reasonLabel = sug.because.firstOrNull()?.let { "Inspiré par $it" }.orEmpty(),
+                            limit = 2
+                        )
+                    }
+                }
+            }
+
+            val moreByOwnedJobs = resolvedSeeds.take(4).map { (seedName, aid) ->
+                async(Dispatchers.IO) {
+                    sem.withPermit {
+                        fetchArtistTopGenuineAlbums(
+                            deezerArtistId = aid,
+                            artistName = seedName,
+                            ownedAlbumKeys = ownedAlbumKeys,
+                            reasonLabel = "De vos écoutes",
+                            limit = 2
+                        )
+                    }
+                }
+            }
+
+            val playlistJobs = (resolvedSeeds.take(2).map { it.first } + topSuggestedArtists.take(3).map { it.name })
+                .distinct()
+                .map { artistName ->
+                    async(Dispatchers.IO) {
+                        sem.withPermit {
+                            searchArtistCuratedPlaylist(artistName)
+                        }
+                    }
+                }
+
+            val recommendedAlbums = recAlbumsJobs.awaitAll().flatten().distinctBy { it.id }.take(10)
+            val moreByYourArtists = moreByOwnedJobs.awaitAll().flatten().distinctBy { it.id }.take(8)
+            val playlists = playlistJobs.awaitAll().filterNotNull().distinctBy { it.id }.take(6)
+
+            DiscoverBundle(
+                artists = topSuggestedArtists,
+                recommendedAlbums = recommendedAlbums,
+                moreByYourArtists = moreByYourArtists,
+                playlists = playlists
+            )
+        }
+    }
+
+    private fun fetchArtistTopGenuineAlbums(
+        deezerArtistId: String,
+        artistName: String,
+        ownedAlbumKeys: Set<String>,
+        reasonLabel: String,
+        limit: Int
+    ): List<ResolvedAlbumCard> = runCatching {
+        val root = getJson("https://api.deezer.com/artist/$deezerArtistId/albums?limit=15")
+        val data = root["data"] as? JsonArray ?: return emptyList()
+        data.mapNotNull { el ->
+            val a = el as? JsonObject ?: return@mapNotNull null
+            val id = a.str("id")
+            val title = a.str("title")
+            val rType = a.str("record_type").ifBlank { "album" }
+            val nb = a.int("nb_tracks") ?: 0
+            if (id.isBlank() || title.isBlank()) return@mapNotNull null
+            if (rType.equals("single", ignoreCase = true) ||
+                nb == 1 ||
+                ReleaseClassifier.isSingleTitleMarker(title)
+            ) {
+                return@mapNotNull null
+            }
+            val albumKey = "${artistName.trim().lowercase()}|${title.trim().lowercase()}"
+            if (albumKey in ownedAlbumKeys) return@mapNotNull null
+            val year = a.str("release_date").take(4)
+            val cover = a.str("cover_xl").ifBlank { a.str("cover_big") }.ifBlank { a.str("cover_medium") }
+            ResolvedAlbumCard(
+                id = "deezer:album:$id",
+                title = title,
+                artist = artistName,
+                coverUrl = cover,
+                recordType = rType,
+                releaseYear = year,
+                sourceUrl = "https://www.deezer.com/album/$id",
+                reasonLabel = reasonLabel
+            )
+        }.take(limit)
+    }.getOrDefault(emptyList())
+
+    private fun searchArtistCuratedPlaylist(artistName: String): ResolvedPlaylistCard? = runCatching {
+        val enc = URLEncoder.encode("100% $artistName", "UTF-8")
+        val root = getJson("https://api.deezer.com/search/playlist?q=$enc&limit=5")
+        val data = root["data"] as? JsonArray ?: return null
+        val picked = data.firstOrNull { el ->
+            val t = (el as? JsonObject)?.str("title").orEmpty()
+            t.contains(artistName, ignoreCase = true)
+        } as? JsonObject ?: (data.firstOrNull() as? JsonObject) ?: return null
+        val id = picked.str("id")
+        val title = picked.str("title")
+        if (id.isBlank() || title.isBlank()) return null
+        val cover = picked.str("picture_xl").ifBlank { picked.str("picture_big") }.ifBlank { picked.str("picture_medium") }
+        val nb = picked.int("nb_tracks") ?: 0
+        ResolvedPlaylistCard(
+            id = "deezer:playlist:$id",
+            title = title,
+            subtitle = "Deezer · $artistName",
+            coverUrl = cover,
+            trackCount = nb,
+            sourceUrl = "https://www.deezer.com/playlist/$id"
+        )
+    }.getOrNull()
 
     suspend fun searchTracks(query: String, limit: Int = 30): List<ResolvedTrack> =
         withContext(Dispatchers.IO) {

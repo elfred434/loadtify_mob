@@ -3,6 +3,7 @@ package com.elfred434.loadtify.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,15 +19,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,17 +53,26 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.data.local.DownloadTaskEntity
+import com.elfred434.loadtify.model.ChartBundle
+import com.elfred434.loadtify.model.DiscoverBundle
+import com.elfred434.loadtify.model.ReleaseClassifier
+import com.elfred434.loadtify.model.ResolvedAlbumCard
+import com.elfred434.loadtify.model.ResolvedArtistCard
+import com.elfred434.loadtify.model.ResolvedPlaylistCard
 import com.elfred434.loadtify.model.ResolvedTrack
 import com.elfred434.loadtify.player.PlayerUiState
 import com.elfred434.loadtify.ui.components.CoverArtwork
 import com.elfred434.loadtify.ui.components.DowntifyChipsRow
+import com.elfred434.loadtify.ui.components.DowntifyMediaTile
+import com.elfred434.loadtify.ui.components.DowntifyTabItem
+import com.elfred434.loadtify.ui.components.DowntifyUnderlineTabs
 import com.elfred434.loadtify.ui.components.ResolvedTrackRow
 import com.elfred434.loadtify.ui.theme.NocturneAccent
-import com.elfred434.loadtify.ui.theme.NocturneBg
 import com.elfred434.loadtify.ui.theme.NocturneButtonGreen
 import com.elfred434.loadtify.ui.theme.NocturneFaint
 import com.elfred434.loadtify.ui.theme.NocturneLine3
@@ -65,17 +82,33 @@ import com.elfred434.loadtify.ui.theme.NocturneSurface2
 import com.elfred434.loadtify.ui.theme.NocturneText
 
 /**
- * Downtify `DiscoverView.vue` replica:
- * Personalized recommendations based on your top listened artists + curated vibe shelves.
+ * 1:1 port of Downtify's `DiscoverHubView.vue`:
+ * - Built-in quick Finder search bar (`Titres`, `Albums`, `Artistes`)
+ * - Personalized `Artistes suggérés` (`Parce que vous écoutez …` + `Masquer` artist button)
+ * - `Albums recommandés`, `Plus de vos artistes`, `Playlists 100%`
+ * - Mood radio track feed (`Pour vous`, `Afrobeats`, `Rap FR`, `Chill & R&B`, `Électro`)
  */
 @Composable
 fun DiscoverScreen(
     isLoading: Boolean,
     seedArtistLabel: String,
+    discoverBundle: DiscoverBundle = DiscoverBundle(),
     discoverTracks: List<ResolvedTrack>,
+    finderQuery: String = "",
+    isFinderSearching: Boolean = false,
+    finderTracks: List<ResolvedTrack> = emptyList(),
+    finderAlbums: List<ResolvedAlbumCard> = emptyList(),
+    finderArtists: List<ResolvedArtistCard> = emptyList(),
     downloadedKeys: Set<String>,
     downloadTasks: List<DownloadTaskEntity>,
     playerState: PlayerUiState,
+    onRunFinder: (String) -> Unit = {},
+    onClearFinder: () -> Unit = {},
+    onBlockArtist: (String) -> Unit = {},
+    onOpenAlbum: (ResolvedAlbumCard) -> Unit = {},
+    onOpenArtist: (ResolvedArtistCard) -> Unit = {},
+    onOpenPlaylist: (ResolvedPlaylistCard) -> Unit = {},
+    onPlayMixedQueue: ((List<ResolvedTrack>, Int, Boolean) -> Unit)? = null,
     onSelectMood: (String) -> Unit,
     onRefresh: () -> Unit,
     onDownloadSingle: (ResolvedTrack) -> Unit,
@@ -83,13 +116,14 @@ fun DiscoverScreen(
     onFindSimilar: (ResolvedTrack) -> Unit
 ) {
     var selectedMood by remember { mutableStateOf("for_you") }
+    var localFinderInput by remember(finderQuery) { mutableStateOf(finderQuery) }
     val taskByKey = remember(downloadTasks) {
         downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
     }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item {
@@ -110,7 +144,7 @@ fun DiscoverScreen(
                         text = if (seedArtistLabel.isNotBlank()) {
                             "Inspiré par $seedArtistLabel"
                         } else {
-                            "Sélections personnalisées et ambiances du moment."
+                            "Suggestions basées sur votre bibliothèque et ambiances."
                         },
                         fontSize = 13.5.sp,
                         color = NocturneMuted
@@ -134,21 +168,352 @@ fun DiscoverScreen(
             }
         }
 
+        // Quick Finder bar (`DiscoverHubView.vue` Finder)
         item {
-            DowntifyChipsRow(
-                chips = listOf(
-                    "for_you" to "Pour vous",
-                    "afrobeats" to "Afrobeats",
-                    "french_rap" to "Rap FR",
-                    "chill" to "Chill & R&B",
-                    "electro" to "Électro"
-                ),
-                selectedKey = selectedMood,
-                onSelect = { key ->
-                    selectedMood = key
-                    onSelectMood(key)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(NocturneSurface)
+                    .border(1.dp, NocturneLine3, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, tint = NocturneFaint, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (localFinderInput.isEmpty()) {
+                        Text(
+                            text = "Explorer rapidement un artiste, un album ou un style…",
+                            fontSize = 13.sp,
+                            color = NocturneFaint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = localFinderInput,
+                        onValueChange = { localFinderInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = NocturneText, fontSize = 13.sp),
+                        cursorBrush = SolidColor(NocturneAccent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = { onRunFinder(localFinderInput) }
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
-            )
+                if (localFinderInput.isNotEmpty()) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Effacer",
+                        tint = NocturneFaint,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clickable {
+                                localFinderInput = ""
+                                onClearFinder()
+                            }
+                    )
+                }
+            }
+        }
+
+        if (finderQuery.isNotBlank()) {
+            if (isFinderSearching) {
+                item {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = NocturneAccent)
+                    }
+                }
+            } else {
+                if (finderArtists.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Artistes trouvés", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = NocturneText)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                finderArtists.forEach { art ->
+                                    Box(modifier = Modifier.width(116.dp)) {
+                                        DowntifyMediaTile(
+                                            title = art.name,
+                                            subtitle = "Artiste",
+                                            coverUrl = art.pictureUrl,
+                                            isRound = true,
+                                            onClick = { onOpenArtist(art) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (finderAlbums.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Albums trouvés", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = NocturneText)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                finderAlbums.forEach { alb ->
+                                    Box(modifier = Modifier.width(142.dp)) {
+                                        DowntifyMediaTile(
+                                            title = alb.title,
+                                            subtitle = alb.artist,
+                                            coverUrl = alb.coverUrl,
+                                            typeBadge = ReleaseClassifier.releaseTypeBadgeLabel(alb.recordType),
+                                            onClick = { onOpenAlbum(alb) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                items(finderTracks, key = { "finder_${it.id}" }) { track ->
+                    val key = track.contentKey
+                    ResolvedTrackRow(
+                        track = track,
+                        isDownloaded = downloadedKeys.contains(key),
+                        activeTask = taskByKey[key],
+                        isPreviewPlaying = playerState.previewTrack?.contentKey == key && playerState.isPlaying,
+                        onPreviewToggle = { onPreviewTrack(track) },
+                        onFindSimilar = onFindSimilar,
+                        onDownload = { onDownloadSingle(track) }
+                    )
+                }
+            }
+            return@LazyColumn
+        }
+
+        // Personalized Shelves when on `for_you`
+        if (selectedMood == "for_you" && !isLoading) {
+            if (discoverBundle.artists.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Artistes suggérés pour vous",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NocturneText
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            discoverBundle.artists.forEach { sug ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(126.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(NocturneSurface)
+                                        .border(1.dp, NocturneLine3, RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            onOpenArtist(
+                                                ResolvedArtistCard(
+                                                    id = sug.id,
+                                                    name = sug.name,
+                                                    pictureUrl = sug.pictureUrl,
+                                                    sourceUrl = sug.sourceUrl
+                                                )
+                                            )
+                                        }
+                                        .padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        Box(modifier = Modifier.align(Alignment.Center)) {
+                                            CoverArtwork(
+                                                coverUrl = sug.pictureUrl,
+                                                fallbackName = sug.name,
+                                                size = 76.dp,
+                                                isCircle = true
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(NocturneSurface2)
+                                                .clickable { onBlockArtist(sug.name) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.VisibilityOff,
+                                                contentDescription = "Masquer cet artiste",
+                                                tint = NocturneMuted,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = sug.name,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = NocturneText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    val reason = sug.because.firstOrNull()?.let { "Écoute de $it" } ?: "Recommandé"
+                                    Text(
+                                        text = reason,
+                                        fontSize = 11.sp,
+                                        color = NocturneMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (discoverBundle.recommendedAlbums.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Albums recommandés",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NocturneText
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            discoverBundle.recommendedAlbums.forEach { album ->
+                                Box(modifier = Modifier.width(146.dp)) {
+                                    DowntifyMediaTile(
+                                        title = album.title,
+                                        subtitle = listOf(album.artist, album.reasonLabel)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · "),
+                                        coverUrl = album.coverUrl,
+                                        typeBadge = ReleaseClassifier.releaseTypeBadgeLabel(album.recordType),
+                                        onClick = { onOpenAlbum(album) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (discoverBundle.moreByYourArtists.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "À découvrir chez vos artistes",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NocturneText
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            discoverBundle.moreByYourArtists.forEach { album ->
+                                Box(modifier = Modifier.width(146.dp)) {
+                                    DowntifyMediaTile(
+                                        title = album.title,
+                                        subtitle = listOf(album.artist, album.releaseYear)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" · "),
+                                        coverUrl = album.coverUrl,
+                                        typeBadge = ReleaseClassifier.releaseTypeBadgeLabel(album.recordType),
+                                        onClick = { onOpenAlbum(album) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (discoverBundle.playlists.isNotEmpty()) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Sélections & playlists",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = NocturneText
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            discoverBundle.playlists.forEach { pl ->
+                                Box(modifier = Modifier.width(146.dp)) {
+                                    DowntifyMediaTile(
+                                        title = pl.title,
+                                        subtitle = pl.subtitle,
+                                        coverUrl = pl.coverUrl,
+                                        typeBadge = "Playlist",
+                                        onClick = { onOpenPlaylist(pl) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Mix & ambiances",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = NocturneText
+                    )
+                    if (discoverTracks.isNotEmpty() && onPlayMixedQueue != null) {
+                        Row(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(NocturneButtonGreen)
+                                .clickable { onPlayMixedQueue(discoverTracks, 0, false) }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tout lire", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
+                    }
+                }
+                DowntifyChipsRow(
+                    chips = listOf(
+                        "for_you" to "Pour vous",
+                        "afrobeats" to "Afrobeats",
+                        "french_rap" to "Rap FR",
+                        "chill" to "Chill & R&B",
+                        "electro" to "Électro"
+                    ),
+                    selectedKey = selectedMood,
+                    onSelect = { key ->
+                        selectedMood = key
+                        onSelectMood(key)
+                    }
+                )
+            }
         }
 
         if (isLoading) {
@@ -163,14 +528,24 @@ fun DiscoverScreen(
                 }
             }
         } else {
-            items(discoverTracks, key = { "${it.id}_${it.title}_${it.artist}" }) { track ->
-                val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
+            itemsIndexed(discoverTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                val key = track.contentKey
+                val isRowPlaying = playerState.isPlaying && (
+                    playerState.previewTrack?.contentKey == key ||
+                        playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == key } == true
+                    )
                 ResolvedTrackRow(
                     track = track,
                     isDownloaded = downloadedKeys.contains(key),
                     activeTask = taskByKey[key],
-                    isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
-                    onPreviewToggle = { onPreviewTrack(track) },
+                    isPreviewPlaying = isRowPlaying,
+                    onPreviewToggle = {
+                        if (onPlayMixedQueue != null && discoverTracks.size > 1) {
+                            onPlayMixedQueue(discoverTracks, idx, false)
+                        } else {
+                            onPreviewTrack(track)
+                        }
+                    },
                     onFindSimilar = onFindSimilar,
                     onDownload = { onDownloadSingle(track) }
                 )
@@ -180,12 +555,13 @@ fun DiscoverScreen(
 }
 
 /**
- * Downtify `ChartsView.vue` replica:
- * Top charts with rank numbers & genre filter chips.
+ * 1:1 port of Downtify's `ChartsView.vue`:
+ * 4 live tabs (`Titres`, `Albums`, `Artistes`, `Playlists`) + genre filter chips + full-track mixed queue playback!
  */
 @Composable
 fun ChartsScreen(
     isLoading: Boolean,
+    chartBundle: ChartBundle = ChartBundle(),
     chartTracks: List<ResolvedTrack>,
     downloadedKeys: Set<String>,
     downloadTasks: List<DownloadTaskEntity>,
@@ -193,17 +569,23 @@ fun ChartsScreen(
     onSelectCategory: (String) -> Unit,
     onDownloadSingle: (ResolvedTrack) -> Unit,
     onDownloadAll: (List<ResolvedTrack>) -> Unit,
+    onPlayMixedQueue: ((List<ResolvedTrack>, Int, Boolean) -> Unit)? = null,
+    onOpenAlbum: (ResolvedAlbumCard) -> Unit = {},
+    onOpenArtist: (ResolvedArtistCard) -> Unit = {},
+    onOpenPlaylist: (ResolvedPlaylistCard) -> Unit = {},
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit
 ) {
     var category by remember { mutableStateOf("top") }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Titres, 1=Albums, 2=Artistes, 3=Playlists
     val taskByKey = remember(downloadTasks) {
         downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
     }
+    val effectiveTracks = if (chartTracks.isNotEmpty()) chartTracks else chartBundle.tracks
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item {
@@ -221,44 +603,77 @@ fun ChartsScreen(
                         letterSpacing = (-0.5).sp
                     )
                     Text(
-                        text = "Les titres les plus écoutés en ce moment.",
+                        text = "Tendances actuelles · Titres, albums, artistes & playlists.",
                         fontSize = 13.5.sp,
                         color = NocturneMuted
                     )
                 }
-                if (chartTracks.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(NocturneButtonGreen)
-                            .clickable { onDownloadAll(chartTracks) }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("Tout (${chartTracks.size})", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                if (selectedTab == 0 && effectiveTracks.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (onPlayMixedQueue != null) {
+                            Row(
+                                modifier = Modifier
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color.White)
+                                    .clickable { onPlayMixedQueue(effectiveTracks, 0, false) }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text("Lire", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.Black)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(NocturneButtonGreen)
+                                .clickable { onDownloadAll(effectiveTracks) }
+                                .padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tout (${effectiveTracks.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        }
                     }
                 }
             }
         }
 
+        // 4 Tabs (`Titres | Albums | Artistes | Playlists`)
         item {
-            DowntifyChipsRow(
-                chips = listOf(
-                    "top" to "Mondial",
-                    "pop" to "Pop Hits",
-                    "rap" to "Hip-Hop & Rap",
-                    "afro" to "Afrobeats",
-                    "dance" to "Dance & Club"
+            DowntifyUnderlineTabs(
+                tabs = listOf(
+                    DowntifyTabItem("Titres", effectiveTracks.size),
+                    DowntifyTabItem("Albums", chartBundle.albums.size),
+                    DowntifyTabItem("Artistes", chartBundle.artists.size),
+                    DowntifyTabItem("Playlists", chartBundle.playlists.size)
                 ),
-                selectedKey = category,
-                onSelect = { key ->
-                    category = key
-                    onSelectCategory(key)
-                }
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it }
             )
+        }
+
+        if (selectedTab != 3) {
+            item {
+                DowntifyChipsRow(
+                    chips = listOf(
+                        "top" to "Mondial",
+                        "pop" to "Pop Hits",
+                        "rap" to "Hip-Hop & Rap",
+                        "afro" to "Afrobeats",
+                        "dance" to "Dance & Club"
+                    ),
+                    selectedKey = category,
+                    onSelect = { key ->
+                        category = key
+                        onSelectCategory(key)
+                    }
+                )
+            }
         }
 
         if (isLoading) {
@@ -272,30 +687,115 @@ fun ChartsScreen(
                     CircularProgressIndicator(color = NocturneAccent)
                 }
             }
-        } else {
-            itemsIndexed(chartTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
-                val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = (idx + 1).toString(),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (idx < 3) NocturneAccent else NocturneMuted,
-                        modifier = Modifier.width(24.dp)
-                    )
-                    Box(modifier = Modifier.weight(1f)) {
-                        ResolvedTrackRow(
-                            track = track,
-                            isDownloaded = downloadedKeys.contains(key),
-                            activeTask = taskByKey[key],
-                            isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
-                            onPreviewToggle = { onPreviewTrack(track) },
-                            onFindSimilar = onFindSimilar,
-                            onDownload = { onDownloadSingle(track) }
+            return@LazyColumn
+        }
+
+        when (selectedTab) {
+            0 -> {
+                itemsIndexed(effectiveTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                    val key = track.contentKey
+                    val isRowPlaying = playerState.isPlaying && (
+                        playerState.previewTrack?.contentKey == key ||
+                            playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == key } == true
                         )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = (idx + 1).toString(),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (idx < 3) NocturneAccent else NocturneMuted,
+                            modifier = Modifier.width(24.dp)
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            ResolvedTrackRow(
+                                track = track,
+                                isDownloaded = downloadedKeys.contains(key),
+                                activeTask = taskByKey[key],
+                                isPreviewPlaying = isRowPlaying,
+                                onPreviewToggle = {
+                                    if (onPlayMixedQueue != null && effectiveTracks.size > 1) {
+                                        onPlayMixedQueue(effectiveTracks, idx, false)
+                                    } else {
+                                        onPreviewTrack(track)
+                                    }
+                                },
+                                onFindSimilar = onFindSimilar,
+                                onDownload = { onDownloadSingle(track) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            1 -> {
+                items(chartBundle.albums.chunked(2)) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        pair.forEach { album ->
+                            Box(modifier = Modifier.weight(1f)) {
+                                DowntifyMediaTile(
+                                    title = album.title,
+                                    subtitle = album.artist,
+                                    coverUrl = album.coverUrl,
+                                    typeBadge = ReleaseClassifier.releaseTypeBadgeLabel(album.recordType),
+                                    onClick = { onOpenAlbum(album) }
+                                )
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+
+            2 -> {
+                items(chartBundle.artists.chunked(2)) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        pair.forEach { artist ->
+                            Box(modifier = Modifier.weight(1f)) {
+                                DowntifyMediaTile(
+                                    title = artist.name,
+                                    subtitle = "Artiste",
+                                    coverUrl = artist.pictureUrl,
+                                    isRound = true,
+                                    onClick = { onOpenArtist(artist) }
+                                )
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+
+            3 -> {
+                items(chartBundle.playlists.chunked(2)) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        pair.forEach { pl ->
+                            val sub = buildString {
+                                append(pl.subtitle)
+                                if (pl.trackCount > 0) append(" · ${pl.trackCount} titres")
+                            }
+                            Box(modifier = Modifier.weight(1f)) {
+                                DowntifyMediaTile(
+                                    title = pl.title,
+                                    subtitle = sub,
+                                    coverUrl = pl.coverUrl,
+                                    typeBadge = "Playlist",
+                                    onClick = { onOpenPlaylist(pl) }
+                                )
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
@@ -304,12 +804,15 @@ fun ChartsScreen(
 }
 
 /**
- * Downtify `SimilarView.vue` replica:
- * Enter or pick any song to find 25 similar tracks with genuine release artwork.
+ * 1:1 port of Downtify's `SimilarView.vue`:
+ * - Dual `Artiste` + `Titre` inputs (matching `SimilarView.vue`)
+ * - `Lecture` / `Aléatoire` mixed-queue playback + `Tout télécharger`
+ * - `Charger la suite` endless radio pagination (`RDAMVM` YTM mix + Deezer fallback)
  */
 @Composable
 fun SimilarScreen(
     isLoading: Boolean,
+    isLoadingMore: Boolean = false,
     seedTitle: String,
     seedArtist: String,
     seedCoverUrl: String,
@@ -318,14 +821,29 @@ fun SimilarScreen(
     downloadTasks: List<DownloadTaskEntity>,
     playerState: PlayerUiState,
     onSearchSeed: (String) -> Unit,
+    onSearchArtistAndTitle: ((String, String) -> Unit)? = null,
+    onLoadMore: (() -> Unit)? = null,
+    onPlayMixedQueue: ((List<ResolvedTrack>, Int, Boolean) -> Unit)? = null,
     onDownloadSingle: (ResolvedTrack) -> Unit,
     onDownloadAll: (List<ResolvedTrack>) -> Unit,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit
 ) {
-    var seedInput by remember { mutableStateOf("") }
+    var artistInput by remember(seedArtist) { mutableStateOf(seedArtist) }
+    var titleInput by remember(seedTitle) { mutableStateOf(seedTitle) }
     val taskByKey = remember(downloadTasks) {
         downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+    }
+
+    fun triggerSearch() {
+        val a = artistInput.trim()
+        val t = titleInput.trim()
+        if (a.isBlank() && t.isBlank()) return
+        if (onSearchArtistAndTitle != null) {
+            onSearchArtistAndTitle(a, t)
+        } else {
+            onSearchSeed("$a $t".trim())
+        }
     }
 
     LazyColumn(
@@ -343,127 +861,176 @@ fun SimilarScreen(
                     letterSpacing = (-0.5).sp
                 )
                 Text(
-                    text = "Trouvez des titres dans le même esprit qu'un morceau que vous aimez.",
+                    text = "Radio intelligente infinie à partir d'un artiste et d'un morceau.",
                     fontSize = 13.5.sp,
                     color = NocturneMuted
                 )
             }
         }
 
+        // Dual Artist + Title form (`SimilarView.vue`)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(NocturneSurface)
-                        .border(1.dp, NocturneLine3, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = null, tint = NocturneFaint, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (seedInput.isEmpty()) {
-                            Text(
-                                text = "Titre et artiste de référence…",
-                                fontSize = 13.5.sp,
-                                color = NocturneFaint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(NocturneSurface)
+                            .border(1.dp, NocturneLine3, RoundedCornerShape(11.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (artistInput.isEmpty()) {
+                            Text("Artiste (ex. Chris Grey)", fontSize = 13.sp, color = NocturneFaint, maxLines = 1)
                         }
                         BasicTextField(
-                            value = seedInput,
-                            onValueChange = { seedInput = it },
+                            value = artistInput,
+                            onValueChange = { artistInput = it },
                             singleLine = true,
-                            textStyle = TextStyle(color = NocturneText, fontSize = 13.5.sp),
+                            textStyle = TextStyle(color = NocturneText, fontSize = 13.sp),
+                            cursorBrush = SolidColor(NocturneAccent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(NocturneSurface)
+                            .border(1.dp, NocturneLine3, RoundedCornerShape(11.dp))
+                            .padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (titleInput.isEmpty()) {
+                            Text("Titre (ex. HAUNTED)", fontSize = 13.sp, color = NocturneFaint, maxLines = 1)
+                        }
+                        BasicTextField(
+                            value = titleInput,
+                            onValueChange = { titleInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = NocturneText, fontSize = 13.sp),
                             cursorBrush = SolidColor(NocturneAccent),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    if (seedInput.isNotBlank()) onSearchSeed(seedInput.trim())
-                                }
-                            ),
+                            keyboardActions = KeyboardActions(onSearch = { triggerSearch() }),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
 
                 Button(
-                    onClick = { if (seedInput.isNotBlank()) onSearchSeed(seedInput.trim()) },
-                    shape = RoundedCornerShape(12.dp),
+                    onClick = { triggerSearch() },
+                    shape = RoundedCornerShape(11.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = NocturneButtonGreen,
                         contentColor = Color.White
                     ),
-                    modifier = Modifier.height(44.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
                 ) {
                     Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Générer le mix similaire", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
 
         if (seedTitle.isNotBlank()) {
             item {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
                         .background(NocturneSurface)
                         .border(1.dp, NocturneLine3, RoundedCornerShape(14.dp))
                         .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    CoverArtwork(
-                        coverUrl = seedCoverUrl,
-                        fallbackName = seedTitle,
-                        size = 48.dp,
-                        cornerRadius = 10.dp
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "BASÉ SUR",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp,
-                            color = NocturneAccent
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CoverArtwork(
+                            coverUrl = seedCoverUrl,
+                            fallbackName = seedTitle,
+                            size = 48.dp,
+                            cornerRadius = 10.dp
                         )
-                        Text(
-                            text = seedTitle,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = NocturneText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = seedArtist,
-                            fontSize = 12.5.sp,
-                            color = NocturneMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "BASÉ SUR",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp,
+                                color = NocturneAccent
+                            )
+                            Text(
+                                text = seedTitle,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = NocturneText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = seedArtist,
+                                fontSize = 12.5.sp,
+                                color = NocturneMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
+
                     if (similarTracks.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(NocturneButtonGreen)
-                                .clickable { onDownloadAll(similarTracks) }
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Tout", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (onPlayMixedQueue != null) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White)
+                                        .clickable { onPlayMixedQueue(similarTracks, 0, false) }
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = Color.Black, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Lecture", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.Black)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(NocturneSurface2)
+                                        .border(1.dp, NocturneLine3, RoundedCornerShape(50))
+                                        .clickable { onPlayMixedQueue(similarTracks, 0, true) }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = NocturneText, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Aléatoire", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = NocturneText)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(NocturneButtonGreen)
+                                    .clickable { onDownloadAll(similarTracks) }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Tout (${similarTracks.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
                         }
                     }
                 }
@@ -482,17 +1049,63 @@ fun SimilarScreen(
                 }
             }
         } else {
-            items(similarTracks, key = { "${it.id}_${it.title}_${it.artist}" }) { track ->
-                val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
+            itemsIndexed(similarTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                val key = track.contentKey
+                val isRowPlaying = playerState.isPlaying && (
+                    playerState.previewTrack?.contentKey == key ||
+                        playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == key } == true
+                    )
                 ResolvedTrackRow(
                     track = track,
                     isDownloaded = downloadedKeys.contains(key),
                     activeTask = taskByKey[key],
-                    isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
-                    onPreviewToggle = { onPreviewTrack(track) },
+                    isPreviewPlaying = isRowPlaying,
+                    onPreviewToggle = {
+                        if (onPlayMixedQueue != null && similarTracks.size > 1) {
+                            onPlayMixedQueue(similarTracks, idx, false)
+                        } else {
+                            onPreviewTrack(track)
+                        }
+                    },
                     onFindSimilar = onFindSimilar,
                     onDownload = { onDownloadSingle(track) }
                 )
+            }
+
+            if (similarTracks.isNotEmpty() && onLoadMore != null) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(NocturneSurface2)
+                                .border(1.dp, NocturneLine3, RoundedCornerShape(50))
+                                .clickable(enabled = !isLoadingMore) { onLoadMore() }
+                                .padding(horizontal = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isLoadingMore) {
+                                CircularProgressIndicator(
+                                    color = NocturneAccent,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Chargement…", fontSize = 13.sp, color = NocturneMuted)
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = NocturneAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Charger la suite", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = NocturneText)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

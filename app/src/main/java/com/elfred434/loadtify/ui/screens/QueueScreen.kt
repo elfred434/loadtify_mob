@@ -25,6 +25,8 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.HourglassEmpty
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -62,6 +64,8 @@ import com.elfred434.loadtify.ui.theme.NocturneText
 @Composable
 fun QueueScreen(
     tasks: List<DownloadTaskEntity>,
+    isQueuePaused: Boolean = false,
+    onToggleQueuePause: (() -> Unit)? = null,
     onRetryTask: (DownloadTaskEntity) -> Unit,
     onRetryAllFailed: () -> Unit,
     onRemoveTask: (DownloadTaskEntity) -> Unit,
@@ -115,6 +119,36 @@ fun QueueScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if ((runningTasks.isNotEmpty() || pendingTasks.isNotEmpty() || isQueuePaused) && onToggleQueuePause != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (isQueuePaused) NocturneAccent.copy(alpha = 0.16f) else NocturneSurface)
+                            .border(
+                                1.dp,
+                                if (isQueuePaused) NocturneAccent.copy(alpha = 0.55f) else NocturneLine2,
+                                RoundedCornerShape(9.dp)
+                            )
+                            .clickable(onClick = onToggleQueuePause)
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = if (isQueuePaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                contentDescription = null,
+                                tint = if (isQueuePaused) NocturneAccent else NocturneText,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (isQueuePaused) "Reprendre" else "Pause",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isQueuePaused) NocturneAccent else NocturneText
+                            )
+                        }
+                    }
+                }
                 if (failedTasks.isNotEmpty()) {
                     Box(
                         modifier = Modifier

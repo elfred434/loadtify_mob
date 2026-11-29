@@ -22,9 +22,12 @@ class AppContainer(app: Application) {
     val downloadEngine: DownloadEngine = DownloadEngine(app, database, settingsStore)
     val playerController: PlayerController = PlayerController(
         appContext = app,
+        ensureYtDlpReady = { downloadEngine.ensureInitialized() },
         onTrackStarted = { trackId ->
-            appScope.launch {
-                database.libraryDao().incrementPlayCount(trackId)
+            if (!trackId.startsWith("stream:")) {
+                appScope.launch {
+                    database.libraryDao().incrementPlayCount(trackId)
+                }
             }
         }
     )

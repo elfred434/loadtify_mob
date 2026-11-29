@@ -63,13 +63,14 @@ interface LibraryDao {
     suspend fun findExistingPlaylist(sourceUrl: String, name: String): PlaylistEntity?
 
     @Query(
-        "UPDATE playlists SET name = :name, coverUrl = :coverUrl, sourceUrl = :sourceUrl WHERE playlistId = :playlistId"
+        "UPDATE playlists SET name = :name, coverUrl = :coverUrl, sourceUrl = :sourceUrl, expectedCount = :expectedCount WHERE playlistId = :playlistId"
     )
     suspend fun updatePlaylistMetadata(
         playlistId: Long,
         name: String,
         coverUrl: String,
-        sourceUrl: String
+        sourceUrl: String,
+        expectedCount: Int = 0
     )
 
     @Query("UPDATE playlists SET name = :newName WHERE playlistId = :playlistId")
@@ -132,6 +133,42 @@ interface LibraryDao {
 
     @Query("DELETE FROM download_tasks WHERE status IN ('COMPLETED', 'CANCELED')")
     suspend fun clearFinishedTasks()
+
+    // --- Surveillance (Watched Playlists & Artists) ---
+    @Query("SELECT * FROM watch_entries ORDER BY createdAt DESC")
+    fun observeWatchedEntries(): Flow<List<WatchEntryEntity>>
+
+    @Query("SELECT * FROM watch_entries ORDER BY createdAt DESC")
+    suspend fun getAllWatches(): List<WatchEntryEntity>
+
+    @Query("SELECT * FROM watch_entries WHERE sourceUrl = :sourceUrl LIMIT 1")
+    suspend fun findWatchByUrl(sourceUrl: String): WatchEntryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWatchEntry(watch: WatchEntryEntity): Long
+
+    @Query(
+        "UPDATE watch_entries SET lastKnownCount = :count, lastCheckedAt = :checkedAt, coverUrl = :coverUrl WHERE watchId = :watchId"
+    )
+    suspend fun updateWatchCheckStatus(
+        watchId: Long,
+        count: Int,
+        checkedAt: Long = System.currentTimeMillis(),
+        coverUrl: String = ""
+    )
+
+    @Query("DELETE FROM watch_entries WHERE watchId = :watchId")
+    suspend fun deleteWatchEntry(watchId: Long)
+
+    // --- Podcasts ---
+    @Query("SELECT * FROM podcast_subscriptions ORDER BY addedAt DESC")
+    fun observePodcastSubscriptions(): Flow<List<PodcastSubscriptionEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPodcastSubscription(sub: PodcastSubscriptionEntity)
+
+    @Query("DELETE FROM podcast_subscriptions WHERE feedUrl = :feedUrl")
+    suspend fun deletePodcastSubscription(feedUrl: String)
 }
 
 @Database(
@@ -139,9 +176,11 @@ interface LibraryDao {
         TrackEntity::class,
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
-        DownloadTaskEntity::class
+        DownloadTaskEntity::class,
+        WatchEntryEntity::class,
+        PodcastSubscriptionEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -160,6 +199,42 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN expectedCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN targetPlaylistId INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `watch_entries` (
+                        `watchId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `coverUrl` TEXT NOT NULL,
+                        `lastKnownCount` INTEGER NOT NULL,
+                        `lastCheckedAt` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_watch_entries_sourceUrl` ON `watch_entries` (`sourceUrl`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `podcast_subscriptions` (
+                        `feedUrl` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `author` TEXT NOT NULL,
+                        `artworkUrl` TEXT NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`feedUrl`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -167,7 +242,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "loadtify_library.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

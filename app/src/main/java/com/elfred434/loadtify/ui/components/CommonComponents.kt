@@ -38,6 +38,8 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Podcasts
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
@@ -444,7 +446,7 @@ fun DowntifyBottomNav(
 ) {
     var moreSheetOpen by remember { mutableStateOf(false) }
     val searchMatched = currentRoute == "search" || currentRoute == "link"
-    val moreMatched = currentRoute in setOf("discover", "charts", "similar", "settings")
+    val moreMatched = currentRoute in setOf("discover", "monitor", "podcasts", "charts", "similar", "settings")
 
     Column(
         modifier = Modifier
@@ -602,6 +604,22 @@ fun DowntifyBottomNav(
                 ) {
                     moreSheetOpen = false
                     onNavigate("discover")
+                }
+                MoreSheetItemRow(
+                    icon = Icons.Outlined.Notifications,
+                    label = "Suivis",
+                    active = currentRoute == "monitor"
+                ) {
+                    moreSheetOpen = false
+                    onNavigate("monitor")
+                }
+                MoreSheetItemRow(
+                    icon = Icons.Outlined.Podcasts,
+                    label = "Podcasts",
+                    active = currentRoute == "podcasts"
+                ) {
+                    moreSheetOpen = false
+                    onNavigate("podcasts")
                 }
                 MoreSheetItemRow(
                     icon = Icons.AutoMirrored.Rounded.TrendingUp,
@@ -1385,6 +1403,7 @@ fun DowntifyMediaTile(
     mosaicCovers: List<String> = emptyList(),
     isRound: Boolean = false,
     isPlaying: Boolean = false,
+    typeBadge: String = "",
     onClick: () -> Unit,
     onPlayClick: (() -> Unit)? = null,
     overlayContent: (@Composable () -> Unit)? = null
@@ -1425,6 +1444,23 @@ fun DowntifyMediaTile(
                     Text(
                         text = "En lecture",
                         fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            } else if (typeBadge.isNotBlank() && !isRound) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .border(0.5.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.5.dp, vertical = 2.5.dp)
+                ) {
+                    Text(
+                        text = typeBadge,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White
                     )
@@ -1500,6 +1536,7 @@ fun MiniPlayerBar(
     playerState: PlayerUiState,
     onExpand: () -> Unit,
     onToggleLike: ((TrackEntity) -> Unit)? = null,
+    onDownloadStreamTrack: ((ResolvedTrack) -> Unit)? = null,
     onPrevious: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -1509,11 +1546,13 @@ fun MiniPlayerBar(
     val preview = playerState.previewTrack
     if (track == null && preview == null) return
 
-    val title = track?.title ?: "${preview?.title.orEmpty()} (Aperçu)"
-    val subtitle = if (track != null) {
-        listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")
-    } else {
-        preview?.artist.orEmpty()
+    val isStream = playerState.isStreamingCurrent
+    val title = track?.title ?: preview?.title.orEmpty()
+    val subtitle = when {
+        playerState.streamError != null -> playerState.streamError
+        playerState.isStreamResolving -> "Chargement du titre complet…"
+        track != null -> listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · ")
+        else -> preview?.artist.orEmpty()
     }
     val coverPath = track?.coverPath.orEmpty()
     val coverUrl = track?.coverUrl ?: preview?.coverUrl.orEmpty()
@@ -1569,18 +1608,34 @@ fun MiniPlayerBar(
                             Spacer(Modifier.width(5.dp))
                             ExplicitBadge()
                         }
+                        if (isStream) {
+                            Spacer(Modifier.width(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(NocturneAccent.copy(alpha = 0.16f))
+                                    .padding(horizontal = 4.5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = if (track?.format == "PODCAST") "PODCAST" else "STREAM",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = NocturneAccent
+                                )
+                            }
+                        }
                     }
                     Text(
                         text = subtitle,
                         fontSize = 11.5.sp,
-                        color = NocturneMuted,
+                        color = if (playerState.streamError != null) Color(0xFFFF7A7A) else NocturneMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            if (track != null && onToggleLike != null) {
+            if (track != null && !isStream && onToggleLike != null) {
                 MiniIconBtn(
                     icon = if (track.liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                     tint = if (track.liked) NocturneAccent else NocturneMuted,
@@ -1589,7 +1644,7 @@ fun MiniPlayerBar(
                 )
             }
 
-            if (track != null) {
+            if (track != null && playerState.queue.size > 1) {
                 MiniIconBtn(
                     icon = Icons.Rounded.SkipPrevious,
                     tint = NocturneText,
@@ -1597,19 +1652,41 @@ fun MiniPlayerBar(
                     onClick = onPrevious
                 )
             }
-            MiniIconBtn(
-                icon = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                tint = NocturneText,
-                size = 22.dp,
-                onClick = onTogglePlayPause
-            )
-            if (track != null) {
+            if (playerState.isStreamResolving || playerState.isBuffering) {
+                Box(
+                    modifier = Modifier.size(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = NocturneAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            } else {
+                MiniIconBtn(
+                    icon = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    tint = NocturneText,
+                    size = 22.dp,
+                    onClick = onTogglePlayPause
+                )
+            }
+            if (track != null && playerState.queue.size > 1) {
                 MiniIconBtn(
                     icon = Icons.Rounded.SkipNext,
                     tint = NocturneText,
                     size = 20.dp,
                     onClick = onNext
                 )
+            }
+            if (isStream && preview != null && onDownloadStreamTrack != null) {
+                MiniIconBtn(
+                    icon = Icons.Rounded.Download,
+                    tint = NocturneAccent,
+                    size = 18.dp,
+                    onClick = { onDownloadStreamTrack(preview) }
+                )
+            } else if (track != null && !isStream) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "Dans la bibliothèque",

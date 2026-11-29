@@ -1,5 +1,7 @@
 package com.elfred434.loadtify.model
 
+import java.net.URLEncoder
+
 enum class AudioFormat(
     val id: String,
     val extension: String,
@@ -75,7 +77,8 @@ data class ResolvedAlbumCard(
     val coverUrl: String,
     val recordType: String = "album", // album, single, ep
     val releaseYear: String = "",
-    val sourceUrl: String
+    val sourceUrl: String,
+    val reasonLabel: String = ""
 )
 
 data class ResolvedArtistCard(
@@ -84,6 +87,122 @@ data class ResolvedArtistCard(
     val pictureUrl: String,
     val sourceUrl: String
 )
+
+data class ResolvedPlaylistCard(
+    val id: String,
+    val title: String,
+    val subtitle: String = "",
+    val coverUrl: String = "",
+    val trackCount: Int = 0,
+    val sourceUrl: String
+)
+
+data class ChartBundle(
+    val tracks: List<ResolvedTrack> = emptyList(),
+    val albums: List<ResolvedAlbumCard> = emptyList(),
+    val artists: List<ResolvedArtistCard> = emptyList(),
+    val playlists: List<ResolvedPlaylistCard> = emptyList()
+)
+
+data class DiscoverSuggestionArtist(
+    val id: String,
+    val name: String,
+    val pictureUrl: String,
+    val sourceUrl: String,
+    val because: List<String> = emptyList()
+)
+
+data class DiscoverBundle(
+    val artists: List<DiscoverSuggestionArtist> = emptyList(),
+    val recommendedAlbums: List<ResolvedAlbumCard> = emptyList(),
+    val moreByYourArtists: List<ResolvedAlbumCard> = emptyList(),
+    val playlists: List<ResolvedPlaylistCard> = emptyList(),
+    val fallbackTracks: List<ResolvedTrack> = emptyList()
+)
+
+data class PodcastShowCard(
+    val feedUrl: String,
+    val title: String,
+    val author: String = "",
+    val artworkUrl: String = "",
+    val genre: String = "",
+    val episodeCount: Int = 0
+)
+
+data class PodcastEpisodeItem(
+    val guid: String,
+    val title: String,
+    val showTitle: String,
+    val author: String = "",
+    val audioUrl: String,
+    val artworkUrl: String = "",
+    val publishedLabel: String = "",
+    val durationSec: Int = 0,
+    val description: String = ""
+) {
+    fun toResolvedTrack(): ResolvedTrack = ResolvedTrack(
+        id = "podcast:${guid.ifBlank { audioUrl }.hashCode()}",
+        source = "podcast",
+        title = title,
+        artist = showTitle.ifBlank { author.ifBlank { "Podcast" } },
+        album = showTitle,
+        albumArtist = author.ifBlank { showTitle },
+        durationSec = durationSec,
+        coverUrl = artworkUrl,
+        previewUrl = audioUrl,
+        directMediaUrl = audioUrl,
+        sourceUrl = audioUrl
+    )
+}
+
+data class BuyLinkItem(
+    val store: String,
+    val label: String,
+    val subtitle: String,
+    val url: String
+) {
+    val storeName: String get() = label
+}
+
+object BuyLinksBuilder {
+    fun forTrack(artist: String, title: String, album: String = ""): List<BuyLinkItem> {
+        val q = "$artist $title".trim()
+        val enc = URLEncoder.encode(q, "UTF-8")
+        val qobuzEnc = URLEncoder.encode(q, "UTF-8").replace("+", "%20")
+        return listOf(
+            BuyLinkItem(
+                store = "bandcamp",
+                label = "Bandcamp",
+                subtitle = "Soutien direct aux artistes indépendants",
+                url = "https://bandcamp.com/search?q=$enc&item_type=t"
+            ),
+            BuyLinkItem(
+                store = "qobuz",
+                label = "Qobuz",
+                subtitle = "Téléchargement Hi-Res & CD sans perte",
+                url = "https://www.qobuz.com/fr-fr/search/tracks/$qobuzEnc"
+            ),
+            BuyLinkItem(
+                store = "7digital",
+                label = "7digital",
+                subtitle = "Catalogue FLAC & M4A sans DRM",
+                url = "https://fr.7digital.com/search?q=$enc"
+            ),
+            BuyLinkItem(
+                store = "itunes",
+                label = "Apple Music",
+                subtitle = "Catalogue officiel Apple",
+                url = "https://music.apple.com/fr/search?term=$enc"
+            ),
+            BuyLinkItem(
+                store = "amazon",
+                label = "Amazon Music",
+                subtitle = "Téléchargement numérique MP3",
+                url = "https://www.amazon.fr/s?k=$enc&i=digital-music"
+            )
+        )
+    }
+}
 
 data class ResolvedCollection(
     val kind: String, // "track", "album", "playlist", "artist"

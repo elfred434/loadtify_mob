@@ -201,4 +201,22 @@ object ReleaseClassifier {
             "${track.artist} · $albumTrim"
         }
     }
+
+    /**
+     * Port of Downtify's `ReleaseCard.vue` `typeLabel`:
+     * Returns `"Single"`, `"EP"`, or `"Album"` for top-left release card badges.
+     */
+    fun releaseTypeBadgeLabel(
+        recordType: String,
+        title: String = "",
+        trackCount: Int = 0
+    ): String {
+        val norm = recordType.trim().lowercase()
+        return when {
+            norm == "single" || trackCount == 1 || (title.isNotBlank() && isSingleTitleMarker(title)) -> "Single"
+            norm == "ep" -> "EP"
+            norm == "compile" || norm == "compilation" -> "Compilation"
+            else -> "Album"
+        }
+    }
 }

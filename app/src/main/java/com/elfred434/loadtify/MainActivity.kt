@@ -48,6 +48,8 @@ import com.elfred434.loadtify.ui.screens.DiscoverScreen
 import com.elfred434.loadtify.ui.screens.HomeScreen
 import com.elfred434.loadtify.ui.screens.LibraryScreen
 import com.elfred434.loadtify.ui.screens.LinkScreen
+import com.elfred434.loadtify.ui.screens.MonitorScreen
+import com.elfred434.loadtify.ui.screens.PodcastsScreen
 import com.elfred434.loadtify.ui.screens.QueueScreen
 import com.elfred434.loadtify.ui.screens.SearchScreen
 import com.elfred434.loadtify.ui.screens.SettingsScreen
@@ -119,6 +121,60 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
     var currentRoute by remember { mutableStateOf("home") }
     var previousRoute by remember { mutableStateOf("home") }
 
+    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
+    val isQueuePaused by viewModel.isQueuePaused.collectAsStateWithLifecycle()
+    val watchedEntries by viewModel.watchedEntries.collectAsStateWithLifecycle()
+    val isCheckingWatches by viewModel.isCheckingWatches.collectAsStateWithLifecycle()
+    val podcastSubscriptions by viewModel.podcastSubscriptions.collectAsStateWithLifecycle()
+    val podcastSearchResults by viewModel.podcastSearchResults.collectAsStateWithLifecycle()
+    val isSearchingPodcasts by viewModel.isSearchingPodcasts.collectAsStateWithLifecycle()
+    val activePodcastShow by viewModel.activePodcastShow.collectAsStateWithLifecycle()
+    val activePodcastEpisodes by viewModel.activePodcastEpisodes.collectAsStateWithLifecycle()
+    val isLoadingPodcastEpisodes by viewModel.isLoadingPodcastEpisodes.collectAsStateWithLifecycle()
+
+    val settings by viewModel.userSettings.collectAsStateWithLifecycle()
+    val ytDlpVersion by viewModel.ytDlpVersion.collectAsStateWithLifecycle()
+    val playerState by viewModel.player.state.collectAsStateWithLifecycle()
+
+    val currentLinkUrl by viewModel.currentLinkUrl.collectAsStateWithLifecycle()
+    val isResolvingLink by viewModel.isResolvingLink.collectAsStateWithLifecycle()
+    val activeCollection by viewModel.activeCollection.collectAsStateWithLifecycle()
+    val linkError by viewModel.linkError.collectAsStateWithLifecycle()
+
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
+    val searchError by viewModel.searchError.collectAsStateWithLifecycle()
+    val searchTracks by viewModel.searchTracks.collectAsStateWithLifecycle()
+    val searchAlbums by viewModel.searchAlbums.collectAsStateWithLifecycle()
+    val searchArtists by viewModel.searchArtists.collectAsStateWithLifecycle()
+    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
+
+    val chartBundle by viewModel.chartBundle.collectAsStateWithLifecycle()
+    val chartTracks by viewModel.chartTracks.collectAsStateWithLifecycle()
+    val isLoadingCharts by viewModel.isLoadingCharts.collectAsStateWithLifecycle()
+
+    val discoverBundle by viewModel.discoverBundle.collectAsStateWithLifecycle()
+    val discoverTracks by viewModel.discoverTracks.collectAsStateWithLifecycle()
+    val discoverSeedLabel by viewModel.discoverSeedLabel.collectAsStateWithLifecycle()
+    val isLoadingDiscover by viewModel.isLoadingDiscover.collectAsStateWithLifecycle()
+    val finderQuery by viewModel.finderQuery.collectAsStateWithLifecycle()
+    val isFinderSearching by viewModel.isFinderSearching.collectAsStateWithLifecycle()
+    val finderTracks by viewModel.finderTracks.collectAsStateWithLifecycle()
+    val finderAlbums by viewModel.finderAlbums.collectAsStateWithLifecycle()
+    val finderArtists by viewModel.finderArtists.collectAsStateWithLifecycle()
+
+    val similarSeedTitle by viewModel.similarSeedTitle.collectAsStateWithLifecycle()
+    val similarSeedArtist by viewModel.similarSeedArtist.collectAsStateWithLifecycle()
+    val similarSeedCoverUrl by viewModel.similarSeedCoverUrl.collectAsStateWithLifecycle()
+    val similarTracks by viewModel.similarTracks.collectAsStateWithLifecycle()
+    val isLoadingSimilar by viewModel.isLoadingSimilar.collectAsStateWithLifecycle()
+    val isLoadingMoreSimilar by viewModel.isLoadingMoreSimilar.collectAsStateWithLifecycle()
+
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+
     fun navigateTo(route: String) {
         if (route != currentRoute) {
             previousRoute = currentRoute
@@ -127,10 +183,10 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
     }
 
     BackHandler(enabled = currentRoute != "home") {
-        if (currentRoute == "link") {
-            currentRoute = if (previousRoute == "link") "home" else previousRoute
-        } else {
-            currentRoute = "home"
+        when {
+            currentRoute == "podcasts" && activePodcastShow != null -> viewModel.closeActivePodcastShow()
+            currentRoute == "link" -> currentRoute = if (previousRoute == "link") "home" else previousRoute
+            else -> currentRoute = "home"
         }
     }
 
@@ -150,46 +206,15 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
         }
     }
 
-    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
-    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
-    val downloadTasks by viewModel.downloadTasks.collectAsStateWithLifecycle()
-    val settings by viewModel.userSettings.collectAsStateWithLifecycle()
-    val ytDlpVersion by viewModel.ytDlpVersion.collectAsStateWithLifecycle()
-    val playerState by viewModel.player.state.collectAsStateWithLifecycle()
-
-    val isResolvingLink by viewModel.isResolvingLink.collectAsStateWithLifecycle()
-    val activeCollection by viewModel.activeCollection.collectAsStateWithLifecycle()
-    val linkError by viewModel.linkError.collectAsStateWithLifecycle()
-
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val isSearching by viewModel.isSearching.collectAsStateWithLifecycle()
-    val searchError by viewModel.searchError.collectAsStateWithLifecycle()
-    val searchTracks by viewModel.searchTracks.collectAsStateWithLifecycle()
-    val searchAlbums by viewModel.searchAlbums.collectAsStateWithLifecycle()
-    val searchArtists by viewModel.searchArtists.collectAsStateWithLifecycle()
-    val recentSearches by viewModel.recentSearches.collectAsStateWithLifecycle()
-
-    val chartTracks by viewModel.chartTracks.collectAsStateWithLifecycle()
-    val isLoadingCharts by viewModel.isLoadingCharts.collectAsStateWithLifecycle()
-
-    val discoverTracks by viewModel.discoverTracks.collectAsStateWithLifecycle()
-    val discoverSeedLabel by viewModel.discoverSeedLabel.collectAsStateWithLifecycle()
-    val isLoadingDiscover by viewModel.isLoadingDiscover.collectAsStateWithLifecycle()
-
-    val similarSeedTitle by viewModel.similarSeedTitle.collectAsStateWithLifecycle()
-    val similarSeedArtist by viewModel.similarSeedArtist.collectAsStateWithLifecycle()
-    val similarSeedCoverUrl by viewModel.similarSeedCoverUrl.collectAsStateWithLifecycle()
-    val similarTracks by viewModel.similarTracks.collectAsStateWithLifecycle()
-    val isLoadingSimilar by viewModel.isLoadingSimilar.collectAsStateWithLifecycle()
-
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-
     var nowPlayingExpanded by remember { mutableStateOf(false) }
     var trackForPlaylistDialog by remember { mutableStateOf<TrackEntity?>(null) }
 
     val downloadedKeys = remember(allTracks) {
         allTracks.map { "${it.artist.trim().lowercase()}|${it.title.trim().lowercase()}" }.toSet()
+    }
+
+    val watchedUrlSet = remember(watchedEntries) {
+        watchedEntries.map { it.sourceUrl.trim() }.toSet()
     }
 
     val activeDownloadsCount = remember(downloadTasks) {
@@ -231,7 +256,11 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
         },
         topBar = {
             DowntifyTopBar(
-                externalTextMirror = if (currentRoute == "search") searchQuery else "",
+                externalTextMirror = when (currentRoute) {
+                    "search" -> searchQuery
+                    "link" -> currentLinkUrl
+                    else -> ""
+                },
                 onLogoClick = { navigateTo("home") },
                 onSubmitQueryOrLink = viewModel::submitQueryOrLink
             )
@@ -247,6 +276,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     playerState = playerState,
                     onExpand = { nowPlayingExpanded = true },
                     onToggleLike = viewModel::toggleLike,
+                    onDownloadStreamTrack = viewModel::enqueueDownload,
                     onPrevious = { viewModel.player.previous() },
                     onTogglePlayPause = { viewModel.player.togglePlayPause() },
                     onNext = { viewModel.player.next() },
@@ -293,6 +323,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     downloadedKeys = downloadedKeys,
                     downloadTasks = downloadTasks,
                     playerState = playerState,
+                    isWatched = activeCollection?.sourceUrl?.trim()?.let { watchedUrlSet.contains(it) } == true,
                     onBack = {
                         currentRoute = if (previousRoute == "link") "home" else previousRoute
                     },
@@ -301,6 +332,10 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onDownloadSelection = viewModel::enqueueSelectionFromActiveCollection,
                     onDownloadAllNew = viewModel::enqueueCollection,
                     onAddCollectionToPlaylists = viewModel::addCollectionToPlaylists,
+                    onToggleWatch = viewModel::toggleWatchForCollection,
+                    onPlayMixedQueue = { list, idx, shuffle ->
+                        viewModel.player.playMixedQueue(list, idx, shuffle)
+                    },
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack,
                     onOpenAlbumCard = viewModel::openAlbumCard
@@ -343,6 +378,10 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onRepairCover = viewModel::repairTrackCover,
                     onFindSimilar = viewModel::openSimilarForLibraryTrack,
                     onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
+                    onRenamePlaylist = viewModel::renamePlaylist,
+                    onSyncPlaylist = viewModel::syncPlaylistFromSource,
+                    onRemoveTrackFromPlaylist = viewModel::removeTrackFromPlaylist,
+                    onOpenCatalogArtist = viewModel::submitQueryOrLink,
                     onDeletePlaylist = viewModel::deletePlaylist,
                     onAddTrackToPlaylist = viewModel::addTrackToPlaylist,
                     onCreateAndAddTrack = { name, trackId ->
@@ -352,6 +391,8 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
 
                 "queue" -> QueueScreen(
                     tasks = downloadTasks,
+                    isQueuePaused = isQueuePaused,
+                    onToggleQueuePause = viewModel::toggleQueuePause,
                     onRetryTask = viewModel::retryTask,
                     onRetryAllFailed = viewModel::retryAllFailedTasks,
                     onRemoveTask = viewModel::removeTask,
@@ -361,10 +402,25 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                 "discover" -> DiscoverScreen(
                     isLoading = isLoadingDiscover,
                     seedArtistLabel = discoverSeedLabel,
+                    discoverBundle = discoverBundle,
                     discoverTracks = discoverTracks,
+                    finderQuery = finderQuery,
+                    isFinderSearching = isFinderSearching,
+                    finderTracks = finderTracks,
+                    finderAlbums = finderAlbums,
+                    finderArtists = finderArtists,
                     downloadedKeys = downloadedKeys,
                     downloadTasks = downloadTasks,
                     playerState = playerState,
+                    onRunFinder = viewModel::runDiscoverFinder,
+                    onClearFinder = viewModel::clearDiscoverFinder,
+                    onBlockArtist = viewModel::blockDiscoverArtist,
+                    onOpenAlbum = viewModel::openAlbumCard,
+                    onOpenArtist = viewModel::openArtistCard,
+                    onOpenPlaylist = viewModel::openPlaylistCard,
+                    onPlayMixedQueue = { list, idx, shuffle ->
+                        viewModel.player.playMixedQueue(list, idx, shuffle)
+                    },
                     onSelectMood = viewModel::loadDiscover,
                     onRefresh = { viewModel.loadDiscover("for_you") },
                     onDownloadSingle = viewModel::enqueueDownload,
@@ -372,8 +428,34 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onFindSimilar = viewModel::openSimilarForResolvedTrack
                 )
 
+                "monitor" -> MonitorScreen(
+                    watchedEntries = watchedEntries,
+                    isChecking = isCheckingWatches,
+                    onAddWatchUrl = viewModel::addWatchByUrl,
+                    onCheckAllNow = { viewModel.checkAllWatchesNow(autoDownloadNew = true) },
+                    onOpenWatchedUrl = viewModel::openLink,
+                    onRemoveWatch = viewModel::removeWatch
+                )
+
+                "podcasts" -> PodcastsScreen(
+                    subscriptions = podcastSubscriptions,
+                    searchResults = podcastSearchResults,
+                    isSearching = isSearchingPodcasts,
+                    activeShow = activePodcastShow,
+                    activeEpisodes = activePodcastEpisodes,
+                    isLoadingEpisodes = isLoadingPodcastEpisodes,
+                    playerState = playerState,
+                    onSearch = viewModel::searchPodcasts,
+                    onOpenShow = viewModel::openPodcastShow,
+                    onCloseShow = viewModel::closeActivePodcastShow,
+                    onToggleSubscribe = viewModel::togglePodcastSubscription,
+                    onPlayEpisode = viewModel::playPodcastEpisode,
+                    onDownloadEpisode = viewModel::downloadPodcastEpisode
+                )
+
                 "charts" -> ChartsScreen(
                     isLoading = isLoadingCharts,
+                    chartBundle = chartBundle,
                     chartTracks = chartTracks,
                     downloadedKeys = downloadedKeys,
                     downloadTasks = downloadTasks,
@@ -381,12 +463,19 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onSelectCategory = viewModel::loadCharts,
                     onDownloadSingle = viewModel::enqueueDownload,
                     onDownloadAll = viewModel::enqueueTrackList,
+                    onPlayMixedQueue = { list, idx, shuffle ->
+                        viewModel.player.playMixedQueue(list, idx, shuffle)
+                    },
+                    onOpenAlbum = viewModel::openAlbumCard,
+                    onOpenArtist = viewModel::openArtistCard,
+                    onOpenPlaylist = viewModel::openPlaylistCard,
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack
                 )
 
                 "similar" -> SimilarScreen(
                     isLoading = isLoadingSimilar,
+                    isLoadingMore = isLoadingMoreSimilar,
                     seedTitle = similarSeedTitle,
                     seedArtist = similarSeedArtist,
                     seedCoverUrl = similarSeedCoverUrl,
@@ -395,6 +484,11 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     downloadTasks = downloadTasks,
                     playerState = playerState,
                     onSearchSeed = viewModel::searchSimilarByQuery,
+                    onSearchArtistAndTitle = viewModel::searchSimilarByArtistAndTitle,
+                    onLoadMore = viewModel::loadMoreSimilar,
+                    onPlayMixedQueue = { list, idx, shuffle ->
+                        viewModel.player.playMixedQueue(list, idx, shuffle)
+                    },
                     onDownloadSingle = viewModel::enqueueDownload,
                     onDownloadAll = viewModel::enqueueTrackList,
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
@@ -427,13 +521,15 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
             onNext = { viewModel.player.next() },
             onToggleShuffle = { viewModel.player.toggleShuffle() },
             onCycleRepeat = { viewModel.player.cycleRepeatMode() },
-            onPlayQueueIndex = { idx ->
-                if (idx in playerState.queue.indices) {
-                    viewModel.player.playTracks(playerState.queue, idx)
+            onPlayQueueIndex = { idx -> viewModel.player.skipToQueueIndex(idx) },
+            onRemoveFromQueue = { idx -> viewModel.player.removeFromQueue(idx) },
+            onDownloadStreamTrack = viewModel::enqueueDownload,
+            onToggleLike = viewModel::toggleLike,
+            onAddToPlaylist = {
+                if (!it.id.startsWith("stream:")) {
+                    trackForPlaylistDialog = it
                 }
             },
-            onToggleLike = viewModel::toggleLike,
-            onAddToPlaylist = { trackForPlaylistDialog = it },
             onShareTrack = ::shareTrackFile,
             onFetchLyrics = viewModel::refreshLyricsForTrack,
             onRepairCover = viewModel::repairTrackCover,

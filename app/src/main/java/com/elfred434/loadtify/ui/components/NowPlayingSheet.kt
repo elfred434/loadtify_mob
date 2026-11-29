@@ -42,9 +42,18 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalUriHandler
+import com.elfred434.loadtify.model.BuyLinksBuilder
+import com.elfred434.loadtify.model.ResolvedTrack
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -144,7 +153,7 @@ private data class CoverPalette(
  * - `Similaires` wand left of shuffle + pure white circle Play/Pause + green offline check
  * - Phone bottom row: Sleep Timer (`⏱`) on left + pill tabs (`bg-white text-[#0b0c0e]` when active)
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NowPlayingSheet(
     playerState: PlayerUiState,
@@ -156,6 +165,8 @@ fun NowPlayingSheet(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
+    onRemoveFromQueue: ((Int) -> Unit)? = null,
+    onDownloadStreamTrack: ((ResolvedTrack) -> Unit)? = null,
     onToggleLike: (TrackEntity) -> Unit,
     onAddToPlaylist: (TrackEntity) -> Unit,
     onShareTrack: (TrackEntity) -> Unit,
@@ -164,6 +175,8 @@ fun NowPlayingSheet(
     onFindSimilar: (TrackEntity) -> Unit
 ) {
     val track = playerState.currentTrack ?: return
+    val isStream = playerState.isStreamingCurrent
+    val uriHandler = LocalUriHandler.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var panel by remember { mutableStateOf(MobilePanel.NONE) }
     var overflowOpen by remember { mutableStateOf(false) }
@@ -337,15 +350,19 @@ fun NowPlayingSheet(
                                 .padding(horizontal = 12.dp)
                         ) {
                             Text(
-                                text = "LECTURE DE L’ALBUM",
+                                text = when {
+                                    isStream -> "LECTURE EN STREAMING"
+                                    track.album.isBlank() -> "LECTURE DU TITRE SIMPLE"
+                                    else -> "LECTURE DE L’ALBUM"
+                                },
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.9.sp,
-                                color = Color.White.copy(alpha = 0.55f)
+                                color = if (isStream) NocturneAccent else Color.White.copy(alpha = 0.55f)
                             )
                             Spacer(Modifier.height(1.dp))
                             Text(
-                                text = track.album,
+                                text = track.album.ifBlank { track.artist },
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = Color.White,
@@ -645,11 +662,36 @@ fun NowPlayingSheet(
                                             if (active) {
                                                 AnimatedEqualizerBars(isPlaying = playerState.isPlaying)
                                             } else {
-                                                Text(
-                                                    text = formatDurationSec(item.durationSec),
-                                                    fontSize = 12.sp,
-                                                    color = Color.White.copy(alpha = 0.60f)
-                                                )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    if (item.id.startsWith(PlayerUiState.STREAM_ID_PREFIX)) {
+                                                        Text(
+                                                            text = "STREAM",
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = NocturneAccent,
+                                                            modifier = Modifier.padding(end = 6.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = formatDurationSec(item.durationSec),
+                                                        fontSize = 12.sp,
+                                                        color = Color.White.copy(alpha = 0.60f)
+                                                    )
+                                                    if (onRemoveFromQueue != null) {
+                                                        Spacer(Modifier.width(4.dp))
+                                                        IconButton(
+                                                            onClick = { onRemoveFromQueue(idx) },
+                                                            modifier = Modifier.size(28.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Close,
+                                                                contentDescription = "Retirer",
+                                                                tint = Color.White.copy(alpha = 0.45f),
+                                                                modifier = Modifier.size(15.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -660,6 +702,9 @@ fun NowPlayingSheet(
                         MobilePanel.DETAILS -> {
                             val sizeBytes = remember(track.filePath) {
                                 runCatching { File(track.filePath).length() }.getOrDefault(0L)
+                            }
+                            val buyLinks = remember(track.artist, track.title, track.album) {
+                                BuyLinksBuilder.forTrack(track.artist, track.title, track.album)
                             }
                             Column(
                                 modifier = Modifier
@@ -674,12 +719,56 @@ fun NowPlayingSheet(
                                 Text("Détails", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 DetailLine("Titre", track.title)
                                 DetailLine("Artiste", track.artist)
-                                DetailLine("Album", track.album)
-                                DetailLine("Artiste de l'album", track.albumArtist)
+                                if (track.album.isNotBlank()) DetailLine("Album", track.album)
+                                if (track.albumArtist.isNotBlank()) DetailLine("Artiste de l'album", track.albumArtist)
                                 if (track.releaseYear.isNotBlank()) DetailLine("Année", track.releaseYear)
-                                DetailLine("Format", "${track.format.uppercase()} · ${formatDiskSize(sizeBytes)}")
+                                DetailLine(
+                                    "Format",
+                                    if (isStream) "STREAMING COMPLET"
+                                    else "${track.format.uppercase()} · ${formatDiskSize(sizeBytes)}"
+                                )
                                 DetailLine("Durée", formatDurationSec(track.durationSec))
-                                DetailLine("Écoutes", track.playCount.toString())
+                                if (!isStream) DetailLine("Écoutes", track.playCount.toString())
+
+                                if (buyLinks.isNotEmpty() && track.format != "PODCAST") {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = "Soutenir l'artiste",
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        buyLinks.forEach { link ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color.White.copy(alpha = 0.10f))
+                                                    .border(0.5.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+                                                    .clickable { runCatching { uriHandler.openUri(link.url) } }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = link.storeName,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color.White
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ArrowOutward,
+                                                    contentDescription = null,
+                                                    tint = Color.White.copy(alpha = 0.7f),
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -759,12 +848,20 @@ fun NowPlayingSheet(
                             .clickable(onClick = onTogglePlayPause),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Lire / Pause",
-                            tint = NocturneOnInvert,
-                            modifier = Modifier.size(28.dp)
-                        )
+                        if (playerState.isStreamResolving || playerState.isBuffering) {
+                            CircularProgressIndicator(
+                                color = NocturneOnInvert,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (playerState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = "Lire / Pause",
+                                tint = NocturneOnInvert,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                     IconButton(onClick = onNext) {
                         Icon(
@@ -790,16 +887,27 @@ fun NowPlayingSheet(
                             modifier = Modifier.size(21.dp)
                         )
                     }
-                    Box(
-                        modifier = Modifier.size(40.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = "Dans la bibliothèque",
-                            tint = NocturneAccent,
-                            modifier = Modifier.size(21.dp)
-                        )
+                    if (isStream && playerState.previewTrack != null && onDownloadStreamTrack != null) {
+                        IconButton(onClick = { onDownloadStreamTrack(playerState.previewTrack) }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Télécharger hors-ligne",
+                                tint = NocturneAccent,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier.size(40.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Dans la bibliothèque",
+                                tint = NocturneAccent,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
                     }
                 }
 

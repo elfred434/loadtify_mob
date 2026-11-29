@@ -24,19 +24,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.PlaylistRemove
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Sync
+import com.elfred434.loadtify.data.local.PlaylistEntity
+import com.elfred434.loadtify.ui.components.DowntifyChipsRow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -94,6 +100,7 @@ private sealed interface LibraryDetail {
     data class Album(val name: String, val artist: String, val tracks: List<TrackEntity>) : LibraryDetail
     data class Artist(val name: String, val tracks: List<TrackEntity>) : LibraryDetail
     data class Playlist(val playlistId: Long) : LibraryDetail
+    data object LikedPlaylist : LibraryDetail
 }
 
 private enum class LibrarySort(val label: String) {
@@ -124,16 +131,22 @@ fun LibraryScreen(
     onRepairCover: (TrackEntity) -> Unit,
     onFindSimilar: (TrackEntity) -> Unit,
     onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: ((Long, String) -> Unit)? = null,
+    onSyncPlaylist: ((PlaylistEntity) -> Unit)? = null,
+    onRemoveTrackFromPlaylist: ((Long, String) -> Unit)? = null,
+    onOpenCatalogArtist: ((String) -> Unit)? = null,
     onDeletePlaylist: (Long) -> Unit,
     onAddTrackToPlaylist: (Long, String) -> Unit,
     onCreateAndAddTrack: (String, String) -> Unit
 ) {
     var selectedTab by remember { mutableIntStateOf(3) } // 0=Albums, 1=Artistes, 2=Playlists, 3=Titres (default!), 4=Favoris
     var filterQuery by remember { mutableStateOf("") }
+    var formatFilter by remember { mutableStateOf("all") }
     var sortMode by remember { mutableStateOf(LibrarySort.RECENT) }
     var detail by remember { mutableStateOf<LibraryDetail?>(null) }
     var trackForPlaylistDialog by remember { mutableStateOf<TrackEntity?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var renameTargetPlaylist by remember { mutableStateOf<PlaylistEntity?>(null) }
 
     val sortedAllTracks = remember(allTracks, sortMode) {
         when (sortMode) {
@@ -143,8 +156,8 @@ fun LibraryScreen(
         }
     }
 
-    val filteredTracks = remember(sortedAllTracks, filterQuery) {
-        if (filterQuery.isBlank()) sortedAllTracks
+    val filteredTracks = remember(sortedAllTracks, filterQuery, formatFilter) {
+        val byQuery = if (filterQuery.isBlank()) sortedAllTracks
         else {
             val q = filterQuery.lowercase().trim()
             sortedAllTracks.filter {
@@ -153,6 +166,12 @@ fun LibraryScreen(
                     it.album.lowercase().contains(q)
             }
         }
+        if (formatFilter == "all") byQuery
+        else byQuery.filter { it.format.equals(formatFilter, ignoreCase = true) }
+    }
+
+    val availableFormats = remember(allTracks) {
+        allTracks.map { it.format.uppercase() }.filter { it.isNotBlank() }.distinct().sorted()
     }
 
     val filteredLiked = remember(likedTracks, filterQuery, sortMode) {
@@ -231,8 +250,46 @@ fun LibraryScreen(
         )
     }
 
+    renameTargetPlaylist?.let { targetPl ->
+        var editedName by remember(targetPl.playlistId) { mutableStateOf(targetPl.name) }
+        AlertDialog(
+            onDismissRequest = { renameTargetPlaylist = null },
+            containerColor = NocturneSurface,
+            title = { Text("Renommer la playlist", color = NocturneText) },
+            text = {
+                OutlinedTextField(
+                    value = editedName,
+                    onValueChange = { editedName = it },
+                    label = { Text("Nouveau nom") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = editedName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = NocturneButtonGreen,
+                        contentColor = Color.White
+                    ),
+                    onClick = {
+                        onRenamePlaylist?.invoke(targetPl.playlistId, editedName)
+                        renameTargetPlaylist = null
+                    }
+                ) { Text("Enregistrer") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTargetPlaylist = null }) {
+                    Text("Annuler", color = NocturneMuted)
+                }
+            }
+        )
+    }
+
     // Detail View (`CollectionHero.vue`)
     detail?.let { current ->
+        val activePlaylistEntity = (current as? LibraryDetail.Playlist)?.let { dp ->
+            playlists.firstOrNull { it.playlist.playlistId == dp.playlistId }?.playlist
+        }
         val (kicker, title, subtitle, tracks, isRound, mosaic, deletePlaylistId) = when (current) {
             is LibraryDetail.Album -> {
                 val dur = formatTotalLengthLabel(current.tracks.sumOf { it.durationSec })
@@ -266,14 +323,35 @@ fun LibraryScreen(
                 )
             }
 
+            is LibraryDetail.LikedPlaylist -> {
+                val dur = formatTotalLengthLabel(likedTracks.sumOf { it.durationSec })
+                DetailParams(
+                    kicker = "Playlist automatique",
+                    title = "Titres aimés",
+                    subtitle = listOfNotNull("${likedTracks.size} titres", dur.takeIf { it.isNotBlank() })
+                        .joinToString(" · "),
+                    tracks = likedTracks,
+                    isRound = false,
+                    mosaic = likedTracks.map { it.coverPath.ifBlank { it.coverUrl } }.filter { it.isNotBlank() },
+                    deletePlaylistId = null
+                )
+            }
+
             is LibraryDetail.Playlist -> {
                 val pl = playlists.firstOrNull { it.playlist.playlistId == current.playlistId }
                 val list = pl?.tracks.orEmpty()
+                val expected = pl?.playlist?.expectedCount ?: 0
+                val missing = (expected - list.size).coerceAtLeast(0)
+                val countLabel = if (expected > list.size) {
+                    "${list.size} / $expected titres · $missing manquants"
+                } else {
+                    "${list.size} titres"
+                }
                 val dur = formatTotalLengthLabel(list.sumOf { it.durationSec })
                 DetailParams(
                     kicker = "Playlist",
                     title = pl?.playlist?.name ?: "Playlist",
-                    subtitle = listOfNotNull("${list.size} titres", dur.takeIf { it.isNotBlank() })
+                    subtitle = listOfNotNull(countLabel, dur.takeIf { it.isNotBlank() })
                         .joinToString(" · "),
                     tracks = list,
                     isRound = false,
@@ -315,17 +393,28 @@ fun LibraryScreen(
                     }
 
                     if (deletePlaylistId != null) {
-                        IconButton(
-                            onClick = {
-                                onDeletePlaylist(deletePlaylistId)
-                                detail = null
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (activePlaylistEntity != null && onRenamePlaylist != null) {
+                                IconButton(onClick = { renameTargetPlaylist = activePlaylistEntity }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Renommer la playlist",
+                                        tint = NocturneMuted
+                                    )
+                                }
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Supprimer la playlist",
-                                tint = NocturneDanger
-                            )
+                            IconButton(
+                                onClick = {
+                                    onDeletePlaylist(deletePlaylistId)
+                                    detail = null
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Delete,
+                                    contentDescription = "Supprimer la playlist",
+                                    tint = NocturneDanger
+                                )
+                            }
                         }
                     }
                 }
@@ -341,8 +430,8 @@ fun LibraryScreen(
                     mosaicCovers = mosaic,
                     isRound = isRound
                 ) {
-                    if (tracks.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (tracks.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
                                     .height(40.dp)
@@ -363,12 +452,55 @@ fun LibraryScreen(
                                     .background(NocturneSurface2)
                                     .border(1.dp, NocturneLine3, RoundedCornerShape(50))
                                     .clickable { onShufflePlay(tracks) }
-                                    .padding(horizontal = 16.dp),
+                                    .padding(horizontal = 15.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Rounded.Shuffle, contentDescription = null, tint = NocturneText, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Aléatoire", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = NocturneText)
+                            }
+                        }
+                        if (activePlaylistEntity != null && activePlaylistEntity.sourceUrl.isNotBlank() && onSyncPlaylist != null) {
+                            val missingCount = (activePlaylistEntity.expectedCount - tracks.size).coerceAtLeast(0)
+                            Row(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(NocturneSurface2)
+                                    .border(1.dp, NocturneLine3, RoundedCornerShape(50))
+                                    .clickable { onSyncPlaylist(activePlaylistEntity) }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Sync, contentDescription = null, tint = NocturneAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = if (missingCount > 0) "Manquants ($missingCount)" else "Synchroniser",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NocturneAccent
+                                )
+                            }
+                        }
+                        if (current is LibraryDetail.Artist && onOpenCatalogArtist != null) {
+                            Row(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(NocturneSurface2)
+                                    .border(1.dp, NocturneLine3, RoundedCornerShape(50))
+                                    .clickable { onOpenCatalogArtist(current.name) }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Catalogue",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NocturneAccent
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Rounded.ArrowOutward, contentDescription = null, tint = NocturneAccent, modifier = Modifier.size(14.dp))
                             }
                         }
                     }
@@ -385,6 +517,9 @@ fun LibraryScreen(
                         onPlay = { onPlayQueue(tracks, idx) },
                         onToggleLike = { onToggleLike(track) },
                         onAddToPlaylist = { trackForPlaylistDialog = track },
+                        onRemoveFromCurrentPlaylist = if (deletePlaylistId != null && onRemoveTrackFromPlaylist != null) {
+                            { onRemoveTrackFromPlaylist(deletePlaylistId, track.id) }
+                        } else null,
                         onRefreshLyrics = { onRefreshLyrics(track) },
                         onRepairCover = { onRepairCover(track) },
                         onFindSimilar = { onFindSimilar(track) },
@@ -653,7 +788,7 @@ fun LibraryScreen(
 
                     Spacer(Modifier.height(14.dp))
 
-                    if (playlists.isEmpty()) {
+                    if (playlists.isEmpty() && likedTracks.isEmpty()) {
                         EmptyLibraryState("Créez votre première playlist hors ligne.")
                     } else {
                         LazyColumn(
@@ -661,6 +796,65 @@ fun LibraryScreen(
                             contentPadding = PaddingValues(bottom = 18.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            if (likedTracks.isNotEmpty()) {
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(NocturneSurface)
+                                            .border(1.dp, NocturneAccent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                            .clickable { detail = LibraryDetail.LikedPlaylist }
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(52.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(NocturneAccent.copy(alpha = 0.18f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Favorite,
+                                                contentDescription = null,
+                                                tint = NocturneAccent,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Titres aimés",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = NocturneText
+                                            )
+                                            Text(
+                                                text = "Épinglée · ${likedTracks.size} titre${if (likedTracks.size > 1) "s" else ""}",
+                                                fontSize = 12.5.sp,
+                                                color = NocturneAccent
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(CircleShape)
+                                                .background(NocturneAccent)
+                                                .clickable { onPlayQueue(likedTracks, 0) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Lire les favoris",
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             val rows = playlists.chunked(2)
                             itemsIndexed(rows) { _, pair ->
                                 Row(
@@ -670,10 +864,16 @@ fun LibraryScreen(
                                     pair.forEach { pl ->
                                         val mosaic = pl.tracks.map { it.coverPath.ifBlank { it.coverUrl } }
                                             .filter { it.isNotBlank() }
+                                        val expected = pl.playlist.expectedCount
+                                        val sub = if (expected > pl.tracks.size) {
+                                            "${pl.tracks.size} / $expected titres"
+                                        } else {
+                                            "${pl.tracks.size} titre${if (pl.tracks.size > 1) "s" else ""}"
+                                        }
                                         Box(modifier = Modifier.weight(1f)) {
                                             DowntifyMediaTile(
                                                 title = pl.playlist.name,
-                                                subtitle = "${pl.tracks.size} titre${if (pl.tracks.size > 1) "s" else ""}",
+                                                subtitle = sub,
                                                 coverPath = if (mosaic.size < 2) pl.tracks.firstOrNull()?.coverPath.orEmpty() else "",
                                                 coverUrl = if (mosaic.size < 2) {
                                                     pl.playlist.coverUrl.ifBlank { pl.tracks.firstOrNull()?.coverUrl.orEmpty() }
@@ -696,29 +896,40 @@ fun LibraryScreen(
 
             3 -> {
                 // TITRES
-                if (filteredTracks.isEmpty()) {
-                    EmptyLibraryState("Votre bibliothèque est vide. Téléchargez vos premiers morceaux !")
-                } else {
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        contentPadding = PaddingValues(bottom = 18.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(filteredTracks, key = { _, t -> t.id }) { idx, track ->
-                            LibrarySongRow(
-                                index = idx + 1,
-                                track = track,
-                                isPlaying = playerState.currentTrack?.id == track.id && playerState.isPlaying,
-                                isActive = playerState.currentTrack?.id == track.id,
-                                onPlay = { onPlayQueue(filteredTracks, idx) },
-                                onToggleLike = { onToggleLike(track) },
-                                onAddToPlaylist = { trackForPlaylistDialog = track },
-                                onRefreshLyrics = { onRefreshLyrics(track) },
-                                onRepairCover = { onRepairCover(track) },
-                                onFindSimilar = { onFindSimilar(track) },
-                                onShare = { onShareTrack(track) },
-                                onDelete = { onDeleteTrack(track) }
-                            )
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (availableFormats.size > 1) {
+                        val chips = listOf("all" to "Tous") + availableFormats.map { it to it }
+                        DowntifyChipsRow(
+                            chips = chips,
+                            selectedKey = formatFilter,
+                            onSelect = { formatFilter = it },
+                            modifier = Modifier.padding(bottom = 10.dp)
+                        )
+                    }
+                    if (filteredTracks.isEmpty()) {
+                        EmptyLibraryState("Votre bibliothèque est vide. Téléchargez vos premiers morceaux !")
+                    } else {
+                        LazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            contentPadding = PaddingValues(bottom = 18.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            itemsIndexed(filteredTracks, key = { _, t -> t.id }) { idx, track ->
+                                LibrarySongRow(
+                                    index = idx + 1,
+                                    track = track,
+                                    isPlaying = playerState.currentTrack?.id == track.id && playerState.isPlaying,
+                                    isActive = playerState.currentTrack?.id == track.id,
+                                    onPlay = { onPlayQueue(filteredTracks, idx) },
+                                    onToggleLike = { onToggleLike(track) },
+                                    onAddToPlaylist = { trackForPlaylistDialog = track },
+                                    onRefreshLyrics = { onRefreshLyrics(track) },
+                                    onRepairCover = { onRepairCover(track) },
+                                    onFindSimilar = { onFindSimilar(track) },
+                                    onShare = { onShareTrack(track) },
+                                    onDelete = { onDeleteTrack(track) }
+                                )
+                            }
                         }
                     }
                 }
@@ -788,6 +999,7 @@ private fun LibrarySongRow(
     onPlay: () -> Unit,
     onToggleLike: () -> Unit,
     onAddToPlaylist: () -> Unit,
+    onRemoveFromCurrentPlaylist: (() -> Unit)? = null,
     onRefreshLyrics: () -> Unit,
     onRepairCover: () -> Unit,
     onFindSimilar: () -> Unit,
@@ -913,6 +1125,16 @@ private fun LibrarySongRow(
                         onAddToPlaylist()
                     }
                 )
+                if (onRemoveFromCurrentPlaylist != null) {
+                    DropdownMenuItem(
+                        text = { Text("Retirer de cette playlist") },
+                        leadingIcon = { Icon(Icons.Rounded.PlaylistRemove, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onRemoveFromCurrentPlaylist()
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Actualiser les paroles") },
                     leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },

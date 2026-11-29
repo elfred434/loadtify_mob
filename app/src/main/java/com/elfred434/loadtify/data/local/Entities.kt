@@ -45,7 +45,8 @@ data class PlaylistEntity(
     val name: String,
     val createdAt: Long = System.currentTimeMillis(),
     val coverUrl: String = "",
-    val sourceUrl: String = ""
+    val sourceUrl: String = "",
+    val expectedCount: Int = 0
 )
 
 @Entity(
@@ -106,5 +107,30 @@ data class DownloadTaskEntity(
     val outputTrackId: String = "",
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val releaseCategory: String = "single"
+    val releaseCategory: String = "single",
+    val targetPlaylistId: Long = 0L
+)
+
+@Entity(
+    tableName = "watch_entries",
+    indices = [Index(value = ["sourceUrl"], unique = true)]
+)
+data class WatchEntryEntity(
+    @PrimaryKey(autoGenerate = true) val watchId: Long = 0L,
+    val kind: String, // "playlist" | "artist"
+    val name: String,
+    val sourceUrl: String,
+    val coverUrl: String = "",
+    val lastKnownCount: Int = 0,
+    val lastCheckedAt: Long = 0L,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "podcast_subscriptions")
+data class PodcastSubscriptionEntity(
+    @PrimaryKey val feedUrl: String,
+    val title: String,
+    val author: String,
+    val artworkUrl: String = "",
+    val addedAt: Long = System.currentTimeMillis()
 )

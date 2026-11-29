@@ -31,7 +31,12 @@ import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
+import com.elfred434.loadtify.model.ReleaseClassifier
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -87,12 +92,15 @@ fun LinkScreen(
     downloadedKeys: Set<String>,
     downloadTasks: List<DownloadTaskEntity>,
     playerState: PlayerUiState,
+    isWatched: Boolean = false,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onDownloadSingle: (ResolvedTrack) -> Unit,
     onDownloadSelection: (List<ResolvedTrack>) -> Unit,
     onDownloadAllNew: (ResolvedCollection) -> Unit,
     onAddCollectionToPlaylists: (ResolvedCollection) -> Unit,
+    onToggleWatch: ((ResolvedCollection) -> Unit)? = null,
+    onPlayMixedQueue: ((List<ResolvedTrack>, Int, Boolean) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit,
     onOpenAlbumCard: (ResolvedAlbumCard) -> Unit
@@ -279,6 +287,59 @@ fun LinkScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    // Play All / Shuffle (`LinkView.vue` mixed-queue playback!)
+                    if (allTracks.isNotEmpty() && onPlayMixedQueue != null) {
+                        Row(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White)
+                                .clickable { onPlayMixedQueue(allTracks, 0, false) }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = Color(0xFF0A0B0D),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Lecture",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0A0B0D)
+                            )
+                        }
+                        if (allTracks.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(NocturneSurface2)
+                                    .border(1.dp, NocturneLine3, RoundedCornerShape(50))
+                                    .clickable { onPlayMixedQueue(allTracks, 0, true) }
+                                    .padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shuffle,
+                                    contentDescription = null,
+                                    tint = NocturneText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "Aléatoire",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = NocturneText
+                                )
+                            }
+                        }
+                    }
+
                     // Primary Download All / New button with explicit category wording
                     if (newCount > 0) {
                         val primaryLabel = when (col.kind) {
@@ -371,6 +432,38 @@ fun LinkScreen(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = NocturneText
+                            )
+                        }
+                    }
+
+                    // Watch / Monitor toggle (`Suivre` / `Suivi` for playlists & artists)
+                    if ((col.kind == "playlist" || col.kind == "artist") && onToggleWatch != null && col.sourceUrl.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (isWatched) NocturneAccent.copy(alpha = 0.16f) else NocturneSurface2)
+                                .border(
+                                    1.dp,
+                                    if (isWatched) NocturneAccent.copy(alpha = 0.55f) else NocturneLine3,
+                                    RoundedCornerShape(50)
+                                )
+                                .clickable { onToggleWatch(col) }
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isWatched) Icons.Rounded.NotificationsActive else Icons.Rounded.Notifications,
+                                contentDescription = null,
+                                tint = if (isWatched) NocturneAccent else NocturneText,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (isWatched) "Suivi" else "Suivre",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isWatched) NocturneAccent else NocturneText
                             )
                         }
                     }
@@ -552,12 +645,17 @@ fun LinkScreen(
             val task = taskByKey[key]
             val canSelect = allTracks.size > 1 && !inLib && task == null
 
+            val isRowPlaying = playerState.isPlaying && (
+                playerState.previewTrack?.contentKey == track.contentKey ||
+                    playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == track.contentKey } == true
+                )
+
             Box(modifier = Modifier.padding(horizontal = 10.dp)) {
                 ResolvedTrackRow(
                     track = track,
                     isDownloaded = inLib,
                     activeTask = task,
-                    isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
+                    isPreviewPlaying = isRowPlaying,
                     selectable = canSelect,
                     selected = selectedIds.contains(key),
                     onToggleSelect = {
@@ -567,7 +665,14 @@ fun LinkScreen(
                             selectedIds + key
                         }
                     },
-                    onPreviewToggle = { onPreviewTrack(track) },
+                    onPreviewToggle = {
+                        val idxInVisible = visibleTracks.indexOfFirst { it.contentKey == track.contentKey }
+                        if (onPlayMixedQueue != null && visibleTracks.size > 1 && idxInVisible >= 0) {
+                            onPlayMixedQueue(visibleTracks, idxInVisible, false)
+                        } else {
+                            onPreviewTrack(track)
+                        }
+                    },
                     onFindSimilar = onFindSimilar,
                     onDownload = { onDownloadSingle(track) }
                 )
@@ -611,6 +716,7 @@ fun LinkScreen(
                                     .filter { it.isNotBlank() }
                                     .joinToString(" · "),
                                 coverUrl = album.coverUrl,
+                                typeBadge = ReleaseClassifier.releaseTypeBadgeLabel(album.recordType),
                                 onClick = { onOpenAlbumCard(album) }
                             )
                         }

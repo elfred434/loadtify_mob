@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.elfred434.loadtify.model.AudioFormat
 import kotlinx.coroutines.flow.Flow
@@ -15,7 +16,8 @@ data class UserSettings(
     val audioFormat: AudioFormat = AudioFormat.M4A,
     val autoFetchLyrics: Boolean = true,
     val exportToPublicMusic: Boolean = true,
-    val autoCheckUpdates: Boolean = true
+    val autoCheckUpdates: Boolean = true,
+    val blockedDiscoverArtists: Set<String> = emptySet()
 )
 
 class SettingsStore(private val context: Context) {
@@ -25,6 +27,7 @@ class SettingsStore(private val context: Context) {
         val AUTO_LYRICS = booleanPreferencesKey("auto_lyrics")
         val EXPORT_PUBLIC_MUSIC = booleanPreferencesKey("export_public_music")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val BLOCKED_DISCOVER_ARTISTS = stringSetPreferencesKey("blocked_discover_artists")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -32,7 +35,8 @@ class SettingsStore(private val context: Context) {
             audioFormat = AudioFormat.fromId(prefs[Keys.AUDIO_FORMAT]),
             autoFetchLyrics = prefs[Keys.AUTO_LYRICS] ?: true,
             exportToPublicMusic = prefs[Keys.EXPORT_PUBLIC_MUSIC] ?: true,
-            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            blockedDiscoverArtists = prefs[Keys.BLOCKED_DISCOVER_ARTISTS] ?: emptySet()
         )
     }
 
@@ -50,5 +54,24 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun blockDiscoverArtist(artistName: String) {
+        val clean = artistName.trim().lowercase()
+        if (clean.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.BLOCKED_DISCOVER_ARTISTS] ?: emptySet()
+            prefs[Keys.BLOCKED_DISCOVER_ARTISTS] = current + clean
+        }
+    }
+
+    suspend fun unblockDiscoverArtist(artistName: String) {
+        val clean = artistName.trim().lowercase()
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.BLOCKED_DISCOVER_ARTISTS] ?: emptySet()
+            prefs[Keys.BLOCKED_DISCOVER_ARTISTS] = current.filterNot {
+                it.trim().lowercase() == clean
+            }.toSet()
+        }
     }
 }

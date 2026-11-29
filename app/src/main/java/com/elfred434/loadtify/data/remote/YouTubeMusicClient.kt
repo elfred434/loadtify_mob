@@ -350,6 +350,188 @@ object YouTubeMusicClient {
             )
         }
 
+    /**
+     * 1:1 port of Downtify's `GET /api/similar/tracks` (`providers.py`):
+     * Fetches the YouTube Music `RDAMVM<videoId>` radio mix via `/youtubei/v1/next`
+     * with real square 1000x1000 covers, and falls back to `DeezerApi.findSimilarTracks`
+     * if InnerTube returns empty.
+     */
+    suspend fun fetchRadioMix(
+        artist: String,
+        title: String,
+        limit: Int = 25,
+        excludeKeys: Set<String> = emptySet()
+    ): List<ResolvedTrack> = withContext(Dispatchers.IO) {
+        val radioTracks = runCatching {
+            val seed = findBestAudioMatch(artist = artist, title = title) ?: return@runCatching emptyList()
+            val bodyJson = """
+                {
+                  "context": {
+                    "client": {
+                      "clientName": "WEB_REMIX",
+                      "clientVersion": "1.20260101.01.00",
+                      "hl": "fr",
+                      "gl": "FR"
+                    }
+                  },
+                  "videoId": "${escapeJson(seed.videoId)}",
+                  "playlistId": "RDAMVM${escapeJson(seed.videoId)}",
+                  "isAudioOnly": true
+                }
+            """.trimIndent()
+
+            val req = Request.Builder()
+                .url("$YTM_BASE/next?prettyPrint=false")
+                .header("User-Agent", HttpClients.BROWSER_UA)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .post(bodyJson.toRequestBody(JSON_MEDIA))
+                .build()
+
+            val raw = HttpClients.okHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                resp.body?.string().orEmpty()
+            }
+            val root = HttpClients.json.parseToJsonElement(raw).jsonObject
+            val panels = mutableListOf<JsonObject>()
+            collectRenderers(root, "playlistPanelVideoRenderer", panels)
+
+            val seedKey = "${artist.trim().lowercase()}|${title.trim().lowercase()}"
+            panels.mapNotNull { panel ->
+                val vid = panel["videoId"]?.jsonPrimitive?.content.orEmpty()
+                if (vid.isBlank() || vid == seed.videoId) return@mapNotNull null
+                val pTitle = extractFirstRunText(panel["title"])
+                if (pTitle.isBlank()) return@mapNotNull null
+
+                val bylineRuns = extractRuns((panel["longBylineText"] as? JsonObject) ?: JsonObject(emptyMap()))
+                val pArtists = mutableListOf<String>()
+                var pAlbum = ""
+                for ((txt, pt) in bylineRuns) {
+                    val clean = txt.trim()
+                    if (clean.isBlank() || clean == "•" || clean == "&" || clean == ",") continue
+                    when (pt) {
+                        "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL" ->
+                            pArtists.add(clean.removeSuffix(" - Topic"))
+                        "MUSIC_PAGE_TYPE_ALBUM" ->
+                            pAlbum = clean
+                    }
+                }
+                val finalArtist = pArtists.distinct().joinToString(", ").ifBlank {
+                    bylineRuns.firstOrNull { (txt, _) -> txt.trim() != "•" }
+                        ?.first?.removeSuffix(" - Topic")?.trim().orEmpty()
+                }.ifBlank { "Artiste" }
+
+                val durText = extractFirstRunText(panel["lengthText"])
+                val durSec = parseDurationText(durText)
+                val rawThumb = extractLargestThumb(panel)
+                val cover = upgradeGoogleThumbToSquareHiRes(rawThumb, 1000)
+
+                val candidate = ResolvedTrack(
+                    id = "yt:$vid",
+                    source = "youtube",
+                    title = pTitle,
+                    artist = finalArtist,
+                    album = pAlbum,
+                    albumArtist = finalArtist,
+                    durationSec = durSec,
+                    coverUrl = cover,
+                    directMediaUrl = "https://music.youtube.com/watch?v=$vid",
+                    sourceUrl = "https://music.youtube.com/watch?v=$vid"
+                )
+                if (candidate.contentKey == seedKey || candidate.contentKey in excludeKeys) null else candidate
+            }.distinctBy { it.contentKey }.take(limit)
+        }.getOrDefault(emptyList())
+
+        if (radioTracks.isNotEmpty()) {
+            radioTracks
+        } else {
+            DeezerApi.findSimilarTracks(artist = artist, title = title, limit = limit)
+                .filterNot { it.contentKey in excludeKeys }
+        }
+    }
+
+    /**
+     * Resolves a YouTube Music artist channel URL (`/channel/UC...`) into a `ResolvedCollection(kind = "artist")`.
+     */
+    suspend fun resolveArtistChannelFast(channelId: String, sourceUrl: String): ResolvedCollection? =
+        withContext(Dispatchers.IO) {
+            val cleanId = channelId.trim()
+            if (!cleanId.startsWith("UC")) return@withContext null
+            val bodyJson = """
+                {
+                  "context": {
+                    "client": {
+                      "clientName": "WEB_REMIX",
+                      "clientVersion": "1.20260101.01.00",
+                      "hl": "fr",
+                      "gl": "FR"
+                    }
+                  },
+                  "browseId": "${escapeJson(cleanId)}"
+                }
+            """.trimIndent()
+            val req = Request.Builder()
+                .url("$YTM_BASE/browse?prettyPrint=false")
+                .header("User-Agent", HttpClients.BROWSER_UA)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .post(bodyJson.toRequestBody(JSON_MEDIA))
+                .build()
+            val raw = runCatching {
+                HttpClients.okHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    resp.body?.string().orEmpty()
+                }
+            }.getOrNull() ?: return@withContext null
+
+            val root = runCatching { HttpClients.json.parseToJsonElement(raw).jsonObject }
+                .getOrNull() ?: return@withContext null
+
+            val headerObj = (root["header"] as? JsonObject)?.let { hdr ->
+                (hdr["musicImmersiveHeaderRenderer"] as? JsonObject)
+                    ?: (hdr["musicVisualHeaderRenderer"] as? JsonObject)
+            }
+            val artistName = headerObj?.let { extractFirstRunText(it["title"]) }.orEmpty()
+                .removeSuffix(" - Topic")
+                .ifBlank { "Artiste YouTube Music" }
+            val avatar = headerObj?.let { extractLargestThumb(it) }.orEmpty()
+
+            val renderers = mutableListOf<JsonObject>()
+            collectRenderers(root, "musicResponsiveListItemRenderer", renderers)
+            val tracks = renderers.mapIndexedNotNull { idx, item ->
+                val parsed = parseRendererItem(item) ?: return@mapIndexedNotNull null
+                ResolvedTrack(
+                    id = "yt:${parsed.videoId.ifBlank { idx.toString() }}",
+                    source = "youtube",
+                    title = parsed.title,
+                    artist = parsed.artist.ifBlank { artistName },
+                    album = parsed.album,
+                    albumArtist = artistName,
+                    durationSec = parsed.durationSec,
+                    coverUrl = parsed.squareCoverUrl,
+                    directMediaUrl = "https://music.youtube.com/watch?v=${parsed.videoId}",
+                    sourceUrl = "https://music.youtube.com/watch?v=${parsed.videoId}"
+                )
+            }.distinctBy { it.contentKey }.take(25)
+
+            // Enrich with Deezer albums for this artist so the Albums shelf is also populated!
+            val deezerArtist = runCatching {
+                val found = DeezerApi.searchArtists(artistName, 1).firstOrNull()
+                if (found != null) DeezerApi.resolveUrl(found.sourceUrl) else null
+            }.getOrNull()
+
+            ResolvedCollection(
+                kind = "artist",
+                title = artistName,
+                subtitle = "Titres populaires",
+                coverUrl = avatar.ifBlank { deezerArtist?.coverUrl.orEmpty() },
+                source = "YouTube",
+                sourceUrl = sourceUrl,
+                tracks = tracks.ifEmpty { deezerArtist?.tracks.orEmpty() },
+                albums = deezerArtist?.albums.orEmpty()
+            )
+        }
+
     private fun parseRendererItem(item: JsonObject): YtmAudioMatch? {
         val videoId = findFirstStringByKey(item, "videoId").orEmpty()
         if (videoId.isBlank()) return null

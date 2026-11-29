@@ -12,20 +12,29 @@ import com.elfred434.loadtify.data.local.DownloadTaskEntity
 import com.elfred434.loadtify.data.local.PlaylistEntity
 import com.elfred434.loadtify.data.local.PlaylistTrackCrossRef
 import com.elfred434.loadtify.data.local.PlaylistWithTracks
+import com.elfred434.loadtify.data.local.PodcastSubscriptionEntity
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.local.UserSettings
+import com.elfred434.loadtify.data.local.WatchEntryEntity
 import com.elfred434.loadtify.data.remote.DeezerApi
 import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.data.remote.LrcLibClient
+import com.elfred434.loadtify.data.remote.PodcastClient
+import com.elfred434.loadtify.data.remote.YouTubeMusicClient
 import com.elfred434.loadtify.data.update.ApkInstallPreparation
 import com.elfred434.loadtify.data.update.AppReleaseInfo
 import com.elfred434.loadtify.data.update.AppUpdater
 import com.elfred434.loadtify.data.update.UpdateCheckResult
 import com.elfred434.loadtify.model.AudioFormat
+import com.elfred434.loadtify.model.ChartBundle
+import com.elfred434.loadtify.model.DiscoverBundle
+import com.elfred434.loadtify.model.PodcastEpisodeItem
+import com.elfred434.loadtify.model.PodcastShowCard
 import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedArtistCard
 import com.elfred434.loadtify.model.ResolvedCollection
+import com.elfred434.loadtify.model.ResolvedPlaylistCard
 import com.elfred434.loadtify.model.ResolvedTrack
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -68,10 +77,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val downloadTasks: StateFlow<List<DownloadTaskEntity>> = dao.observeDownloadTasks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val watchedEntries: StateFlow<List<WatchEntryEntity>> = dao.observeWatchedEntries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val podcastSubscriptions: StateFlow<List<PodcastSubscriptionEntity>> = dao.observePodcastSubscriptions()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val userSettings: StateFlow<UserSettings> = settingsStore.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
 
     val ytDlpVersion: StateFlow<String> = downloadEngine.ytDlpVersion
+    val isQueuePaused: StateFlow<Boolean> = downloadEngine.isQueuePaused
 
     // --- LinkView (`LinkScreen`) State ---
     private val _currentLinkUrl = MutableStateFlow("")
@@ -108,14 +124,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches
 
-    // --- Charts State ---
+    // --- 4-Tab Charts State (`ChartsView.vue`) ---
+    private val _chartBundle = MutableStateFlow(ChartBundle())
+    val chartBundle: StateFlow<ChartBundle> = _chartBundle
+
     private val _chartTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
     val chartTracks: StateFlow<List<ResolvedTrack>> = _chartTracks
 
     private val _isLoadingCharts = MutableStateFlow(false)
     val isLoadingCharts: StateFlow<Boolean> = _isLoadingCharts
 
-    // --- Discover State ---
+    // --- Personalized Discover + Finder State (`DiscoverHubView.vue`) ---
+    private val _discoverBundle = MutableStateFlow(DiscoverBundle())
+    val discoverBundle: StateFlow<DiscoverBundle> = _discoverBundle
+
     private val _discoverTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
     val discoverTracks: StateFlow<List<ResolvedTrack>> = _discoverTracks
 
@@ -125,7 +147,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingDiscover = MutableStateFlow(false)
     val isLoadingDiscover: StateFlow<Boolean> = _isLoadingDiscover
 
-    // --- Similar State ---
+    private val _finderQuery = MutableStateFlow("")
+    val finderQuery: StateFlow<String> = _finderQuery
+
+    private val _isFinderSearching = MutableStateFlow(false)
+    val isFinderSearching: StateFlow<Boolean> = _isFinderSearching
+
+    private val _finderTracks = MutableStateFlow<List<ResolvedTrack>>(emptyList())
+    val finderTracks: StateFlow<List<ResolvedTrack>> = _finderTracks
+
+    private val _finderAlbums = MutableStateFlow<List<ResolvedAlbumCard>>(emptyList())
+    val finderAlbums: StateFlow<List<ResolvedAlbumCard>> = _finderAlbums
+
+    private val _finderArtists = MutableStateFlow<List<ResolvedArtistCard>>(emptyList())
+    val finderArtists: StateFlow<List<ResolvedArtistCard>> = _finderArtists
+
+    // --- Similar Radio State (`SimilarView.vue`) ---
     private val _similarSeedTitle = MutableStateFlow("")
     val similarSeedTitle: StateFlow<String> = _similarSeedTitle
 
@@ -140,6 +177,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isLoadingSimilar = MutableStateFlow(false)
     val isLoadingSimilar: StateFlow<Boolean> = _isLoadingSimilar
+
+    private val _isLoadingMoreSimilar = MutableStateFlow(false)
+    val isLoadingMoreSimilar: StateFlow<Boolean> = _isLoadingMoreSimilar
+
+    // --- Monitor (`MonitorView.vue`) State ---
+    private val _isCheckingWatches = MutableStateFlow(false)
+    val isCheckingWatches: StateFlow<Boolean> = _isCheckingWatches
+
+    // --- Podcasts (`PodcastsView.vue`) State ---
+    private val _podcastSearchResults = MutableStateFlow<List<PodcastShowCard>>(emptyList())
+    val podcastSearchResults: StateFlow<List<PodcastShowCard>> = _podcastSearchResults
+
+    private val _isSearchingPodcasts = MutableStateFlow(false)
+    val isSearchingPodcasts: StateFlow<Boolean> = _isSearchingPodcasts
+
+    private val _activePodcastShow = MutableStateFlow<PodcastShowCard?>(null)
+    val activePodcastShow: StateFlow<PodcastShowCard?> = _activePodcastShow
+
+    private val _activePodcastEpisodes = MutableStateFlow<List<PodcastEpisodeItem>>(emptyList())
+    val activePodcastEpisodes: StateFlow<List<PodcastEpisodeItem>> = _activePodcastEpisodes
+
+    private val _isLoadingPodcastEpisodes = MutableStateFlow(false)
+    val isLoadingPodcastEpisodes: StateFlow<Boolean> = _isLoadingPodcastEpisodes
 
     // --- In-App Update State ---
     private val _updateState = MutableStateFlow(
@@ -183,11 +243,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * Unified Downtify query/link dispatcher (`TopBar` + `HomeScreen` hero + Android Share):
-     * - Links navigate directly to `link` (`LinkScreen`)
-     * - Queries navigate to `search` (`SearchScreen`)
-     */
     fun submitQueryOrLink(rawInput: String) {
         val trimmed = rawInput.trim()
         if (trimmed.isBlank()) return
@@ -235,12 +290,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openAlbumCard(album: ResolvedAlbumCard) {
-        val url = album.sourceUrl.ifBlank { "https://www.deezer.com/album/${album.id}" }
+        val cleanId = album.id.removePrefix("deezer:album:")
+        val url = album.sourceUrl.ifBlank { "https://www.deezer.com/album/$cleanId" }
         openLink(url)
     }
 
     fun openArtistCard(artist: ResolvedArtistCard) {
-        val url = artist.sourceUrl.ifBlank { "https://www.deezer.com/artist/${artist.id}" }
+        val cleanId = artist.id.removePrefix("deezer:artist:")
+        val url = artist.sourceUrl.ifBlank { "https://www.deezer.com/artist/$cleanId" }
+        openLink(url)
+    }
+
+    fun openPlaylistCard(playlist: ResolvedPlaylistCard) {
+        val cleanId = playlist.id.removePrefix("deezer:playlist:")
+        val url = playlist.sourceUrl.ifBlank { "https://www.deezer.com/playlist/$cleanId" }
         openLink(url)
     }
 
@@ -283,71 +346,156 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _recentSearches.value = emptyList()
     }
 
+    // --- 4-Tab Charts (`ChartsView.vue`) ---
     fun loadCharts(category: String = "top") {
         viewModelScope.launch {
             _isLoadingCharts.value = true
-            val res = runCatching {
-                when (category) {
-                    "pop" -> DeezerApi.searchTracks("pop hits global 2026", 30)
-                    "rap" -> DeezerApi.searchTracks("rap français hip hop hits", 30)
-                    "afro" -> DeezerApi.searchTracks("afrobeats burna boy rema asake", 30)
-                    "dance" -> DeezerApi.searchTracks("dance club electro hits", 30)
-                    else -> DeezerApi.fetchTrendingTracks(30)
+            if (category == "top") {
+                val bundle = runCatching { DeezerApi.fetchChart(limit = 30) }.getOrDefault(ChartBundle())
+                if (bundle.tracks.isNotEmpty() || bundle.albums.isNotEmpty()) {
+                    _chartBundle.value = bundle
+                    _chartTracks.value = bundle.tracks
                 }
-            }.getOrDefault(emptyList())
-            if (res.isNotEmpty()) {
-                _chartTracks.value = res
+            } else {
+                val query = when (category) {
+                    "pop" -> "pop hits global 2026"
+                    "rap" -> "rap français hip hop hits"
+                    "afro" -> "afrobeats burna boy rema asake"
+                    "dance" -> "dance club electro hits"
+                    else -> "top hits"
+                }
+                val tracksDef = async { runCatching { DeezerApi.searchTracks(query, 30) }.getOrDefault(emptyList()) }
+                val albumsDef = async { runCatching { DeezerApi.searchAlbums(query, 16) }.getOrDefault(emptyList()) }
+                val artistsDef = async { runCatching { DeezerApi.searchArtists(query, 12) }.getOrDefault(emptyList()) }
+                val tracks = tracksDef.await()
+                val albums = albumsDef.await()
+                val artists = artistsDef.await()
+                _chartTracks.value = tracks
+                _chartBundle.update { prev ->
+                    prev.copy(
+                        tracks = tracks.ifEmpty { prev.tracks },
+                        albums = albums.ifEmpty { prev.albums },
+                        artists = artists.ifEmpty { prev.artists }
+                    )
+                }
             }
             _isLoadingCharts.value = false
         }
     }
 
+    // --- Personalized Discover + Finder (`DiscoverHubView.vue`) ---
     fun loadDiscover(mood: String = "for_you") {
         viewModelScope.launch {
             _isLoadingDiscover.value = true
-            val topLocalArtists = allTracks.value
-                .groupBy { it.artist }
-                .entries
-                .sortedByDescending { (_, list) -> list.sumOf { it.playCount + 1 } }
-                .map { it.key }
-                .filter { it.isNotBlank() && !it.equals("Artiste inconnu", ignoreCase = true) }
+            val tracksSnapshot = dao.observeAllTracks().first()
+            val blocked = settingsStore.settingsFlow.first().blockedDiscoverArtists
 
-            val res = runCatching {
-                when (mood) {
-                    "afrobeats" -> {
-                        _discoverSeedLabel.value = ""
-                        DeezerApi.searchTracks("afrobeats amapiano hits", 25)
-                    }
-                    "french_rap" -> {
-                        _discoverSeedLabel.value = ""
-                        DeezerApi.searchTracks("rap fr nouveautés", 25)
-                    }
-                    "chill" -> {
-                        _discoverSeedLabel.value = ""
-                        DeezerApi.searchTracks("chill r&b soul late night", 25)
-                    }
-                    "electro" -> {
-                        _discoverSeedLabel.value = ""
-                        DeezerApi.searchTracks("melodic house electronic", 25)
-                    }
-                    else -> {
-                        val seedArtist = topLocalArtists.firstOrNull()
-                        if (seedArtist != null) {
-                            _discoverSeedLabel.value = seedArtist
-                            DeezerApi.findSimilarTracks(artist = seedArtist, title = "", limit = 25)
-                        } else {
-                            _discoverSeedLabel.value = ""
-                            DeezerApi.fetchTrendingTracks(25)
-                        }
+            val rankedArtists = tracksSnapshot
+                .flatMap { t ->
+                    t.artist.split(",", "&", "feat.", "ft.")
+                        .map { it.trim() }
+                        .filter { it.length > 1 && !it.equals("Artiste inconnu", ignoreCase = true) }
+                        .map { name -> name to (1 + t.playCount * 2 + if (t.liked) 4 else 0) }
+                }
+                .groupBy({ it.first }, { it.second })
+                .mapValues { (_, scores) -> scores.sum() }
+                .entries
+                .sortedByDescending { it.value }
+                .map { it.key }
+                .filterNot { it.lowercase() in blocked }
+
+            val ownedArtistKeys = rankedArtists.map { it.lowercase() }.toSet()
+            val ownedAlbumKeys = tracksSnapshot
+                .filter { it.album.isNotBlank() }
+                .map { "${it.albumArtist.ifBlank { it.artist }.trim().lowercase()}|${it.album.trim().lowercase()}" }
+                .toSet()
+
+            if (mood == "for_you") {
+                _discoverSeedLabel.value = rankedArtists.take(2).joinToString(", ")
+                val bundle = runCatching {
+                    DeezerApi.buildPersonalizedDiscover(
+                        seedArtists = rankedArtists.take(5),
+                        ownedArtistKeys = ownedArtistKeys,
+                        ownedAlbumKeys = ownedAlbumKeys,
+                        blockedArtistKeys = blocked
+                    )
+                }.getOrDefault(DiscoverBundle())
+                _discoverBundle.value = bundle
+
+                val seed = rankedArtists.firstOrNull()
+                val trackFeed = if (seed != null) {
+                    runCatching { DeezerApi.findSimilarTracks(artist = seed, title = "", limit = 25) }
+                        .getOrDefault(emptyList())
+                } else {
+                    bundle.fallbackTracks.ifEmpty {
+                        runCatching { DeezerApi.fetchTrendingTracks(25) }.getOrDefault(emptyList())
                     }
                 }
-            }.getOrDefault(emptyList())
-
-            _discoverTracks.value = res
+                _discoverTracks.value = trackFeed
+            } else {
+                _discoverSeedLabel.value = ""
+                val moodQuery = when (mood) {
+                    "afrobeats" -> "afrobeats amapiano hits"
+                    "french_rap" -> "rap fr nouveautés"
+                    "chill" -> "chill r&b soul late night"
+                    "electro" -> "melodic house electronic"
+                    else -> "hits 2026"
+                }
+                _discoverTracks.value = runCatching { DeezerApi.searchTracks(moodQuery, 25) }.getOrDefault(emptyList())
+            }
             _isLoadingDiscover.value = false
         }
     }
 
+    fun runDiscoverFinder(rawQuery: String) {
+        val q = rawQuery.trim()
+        _finderQuery.value = q
+        if (q.isBlank()) {
+            _finderTracks.value = emptyList()
+            _finderAlbums.value = emptyList()
+            _finderArtists.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _isFinderSearching.value = true
+            val tDef = async { runCatching { DeezerApi.searchTracks(q, 10) }.getOrDefault(emptyList()) }
+            val aDef = async { runCatching { DeezerApi.searchAlbums(q, 8) }.getOrDefault(emptyList()) }
+            val arDef = async { runCatching { DeezerApi.searchArtists(q, 6) }.getOrDefault(emptyList()) }
+            _finderTracks.value = tDef.await()
+            _finderAlbums.value = aDef.await()
+            _finderArtists.value = arDef.await()
+            _isFinderSearching.value = false
+        }
+    }
+
+    fun clearDiscoverFinder() {
+        _finderQuery.value = ""
+        _finderTracks.value = emptyList()
+        _finderAlbums.value = emptyList()
+        _finderArtists.value = emptyList()
+    }
+
+    fun blockDiscoverArtist(artistName: String) {
+        viewModelScope.launch {
+            settingsStore.blockDiscoverArtist(artistName)
+            _discoverBundle.update { prev ->
+                prev.copy(
+                    artists = prev.artists.filterNot { it.name.equals(artistName, ignoreCase = true) },
+                    recommendedAlbums = prev.recommendedAlbums.filterNot { it.artist.equals(artistName, ignoreCase = true) }
+                )
+            }
+            _snackbarEvents.emit("« $artistName » masqué des suggestions")
+        }
+    }
+
+    fun unblockDiscoverArtist(artistName: String) {
+        viewModelScope.launch {
+            settingsStore.unblockDiscoverArtist(artistName)
+            loadDiscover("for_you")
+        }
+    }
+
+    // --- Endless Similar Radio (`SimilarView.vue`) ---
     fun openSimilarForResolvedTrack(track: ResolvedTrack) {
         _similarSeedTitle.value = track.title
         _similarSeedArtist.value = track.artist
@@ -364,6 +512,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fetchSimilarInternal(artist = track.artist, title = track.title)
     }
 
+    fun searchSimilarByArtistAndTitle(artist: String, title: String) {
+        val cleanArtist = artist.trim()
+        val cleanTitle = title.trim()
+        if (cleanArtist.isBlank() && cleanTitle.isBlank()) return
+        if (cleanArtist.isBlank() || cleanTitle.isBlank()) {
+            searchSimilarByQuery("$cleanArtist $cleanTitle".trim())
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingSimilar.value = true
+            val seedHit = runCatching {
+                DeezerApi.searchTracks("$cleanArtist $cleanTitle", 1).firstOrNull()
+            }.getOrNull()
+            _similarSeedArtist.value = seedHit?.artist ?: cleanArtist
+            _similarSeedTitle.value = seedHit?.title ?: cleanTitle
+            _similarSeedCoverUrl.value = seedHit?.coverUrl.orEmpty()
+            _similarTracks.value = runCatching {
+                YouTubeMusicClient.fetchRadioMix(
+                    artist = _similarSeedArtist.value,
+                    title = _similarSeedTitle.value,
+                    limit = 25
+                )
+            }.getOrDefault(emptyList())
+            _isLoadingSimilar.value = false
+        }
+    }
+
     fun searchSimilarByQuery(rawQuery: String) {
         val q = rawQuery.trim()
         if (q.isBlank()) return
@@ -374,10 +549,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _similarSeedTitle.value = seed.title
                 _similarSeedArtist.value = seed.artist
                 _similarSeedCoverUrl.value = seed.coverUrl
-                val list = runCatching {
-                    DeezerApi.findSimilarTracks(artist = seed.artist, title = seed.title, limit = 25)
+                _similarTracks.value = runCatching {
+                    YouTubeMusicClient.fetchRadioMix(artist = seed.artist, title = seed.title, limit = 25)
                 }.getOrDefault(emptyList())
-                _similarTracks.value = list
             } else {
                 _similarSeedTitle.value = q
                 _similarSeedArtist.value = ""
@@ -388,19 +562,240 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun loadMoreSimilar() {
+        if (_isLoadingMoreSimilar.value || _isLoadingSimilar.value) return
+        val current = _similarTracks.value
+        val nextSeed = current.lastOrNull()
+        val artist = nextSeed?.artist ?: _similarSeedArtist.value
+        val title = nextSeed?.title ?: _similarSeedTitle.value
+        if (artist.isBlank() && title.isBlank()) return
+
+        viewModelScope.launch {
+            _isLoadingMoreSimilar.value = true
+            val existingKeys = current.map { it.contentKey }.toSet()
+            val more = runCatching {
+                YouTubeMusicClient.fetchRadioMix(
+                    artist = artist,
+                    title = title,
+                    limit = 20,
+                    excludeKeys = existingKeys
+                )
+            }.getOrDefault(emptyList())
+            if (more.isNotEmpty()) {
+                _similarTracks.value = (current + more).distinctBy { it.contentKey }
+            } else {
+                _snackbarEvents.emit("Aucun titre similaire supplémentaire trouvé")
+            }
+            _isLoadingMoreSimilar.value = false
+        }
+    }
+
     private fun fetchSimilarInternal(artist: String, title: String) {
         viewModelScope.launch {
             _isLoadingSimilar.value = true
-            val list = runCatching {
-                DeezerApi.findSimilarTracks(artist = artist, title = title, limit = 25)
+            _similarTracks.value = runCatching {
+                YouTubeMusicClient.fetchRadioMix(artist = artist, title = title, limit = 25)
             }.getOrDefault(emptyList())
-            _similarTracks.value = list
             _isLoadingSimilar.value = false
         }
     }
 
+    // --- Monitor / Watchlists (`MonitorView.vue`) ---
+    fun toggleWatchForCollection(collection: ResolvedCollection) {
+        val url = collection.sourceUrl.trim()
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            val existing = dao.findWatchByUrl(url)
+            if (existing != null) {
+                dao.deleteWatchEntry(existing.watchId)
+                _snackbarEvents.emit("Suivi retiré : ${collection.title}")
+            } else {
+                val count = if (collection.kind == "artist") collection.albums.size else collection.tracks.size
+                dao.insertWatchEntry(
+                    WatchEntryEntity(
+                        kind = if (collection.kind == "artist") "artist" else "playlist",
+                        name = collection.title.ifBlank { "Suivi" },
+                        sourceUrl = url,
+                        coverUrl = collection.coverUrl,
+                        lastKnownCount = count,
+                        lastCheckedAt = System.currentTimeMillis()
+                    )
+                )
+                _snackbarEvents.emit("Ajouté à vos Suivis : ${collection.title}")
+            }
+        }
+    }
+
+    fun addWatchByUrl(rawUrl: String) {
+        val url = LinkResolver.extractUrlOrNull(rawUrl)
+        if (url == null) {
+            viewModelScope.launch { _snackbarEvents.emit("Collez un lien Spotify, Deezer ou YouTube valide") }
+            return
+        }
+        viewModelScope.launch {
+            _isCheckingWatches.value = true
+            runCatching {
+                LinkResolver.resolveLink(
+                    rawInput = url,
+                    cacheDir = downloadEngine.ytdlpCacheDir,
+                    ensureYtDlpReady = downloadEngine::ensureInitialized
+                )
+            }.onSuccess { col ->
+                val count = if (col.kind == "artist") col.albums.size else col.tracks.size
+                dao.insertWatchEntry(
+                    WatchEntryEntity(
+                        kind = if (col.kind == "artist") "artist" else "playlist",
+                        name = col.title.ifBlank { url },
+                        sourceUrl = col.sourceUrl.ifBlank { url },
+                        coverUrl = col.coverUrl,
+                        lastKnownCount = count,
+                        lastCheckedAt = System.currentTimeMillis()
+                    )
+                )
+                _snackbarEvents.emit("Suivi activé pour « ${col.title} »")
+            }.onFailure { e ->
+                _snackbarEvents.emit(e.message ?: "Impossible d'ajouter ce suivi")
+            }
+            _isCheckingWatches.value = false
+        }
+    }
+
+    fun removeWatch(watchId: Long) {
+        viewModelScope.launch {
+            dao.deleteWatchEntry(watchId)
+            _snackbarEvents.emit("Suivi supprimé")
+        }
+    }
+
+    fun checkAllWatchesNow(autoDownloadNew: Boolean = true) {
+        if (_isCheckingWatches.value) return
+        viewModelScope.launch {
+            val entries = dao.observeWatchedEntries().first()
+            if (entries.isEmpty()) {
+                _snackbarEvents.emit("Aucune playlist ou artiste suivi pour le moment")
+                return@launch
+            }
+            _isCheckingWatches.value = true
+            var totalQueued = 0
+            for (entry in entries) {
+                val resolved = runCatching {
+                    LinkResolver.resolveLink(
+                        rawInput = entry.sourceUrl,
+                        cacheDir = downloadEngine.ytdlpCacheDir,
+                        ensureYtDlpReady = downloadEngine::ensureInitialized
+                    )
+                }.getOrNull() ?: continue
+
+                if (resolved.kind == "playlist" && autoDownloadNew) {
+                    val plId = ensureLocalPlaylistForCollection(resolved)
+                    totalQueued += downloadEngine.enqueueCollection(
+                        tracks = resolved.tracks,
+                        targetPlaylistId = plId,
+                        releaseCategory = ReleaseClassifier.CATEGORY_PLAYLIST
+                    )
+                } else if (resolved.kind == "artist" && autoDownloadNew && resolved.tracks.isNotEmpty()) {
+                    totalQueued += downloadEngine.enqueueCollection(
+                        tracks = resolved.tracks.take(5),
+                        releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
+                    )
+                }
+
+                val newCount = if (resolved.kind == "artist") resolved.albums.size else resolved.tracks.size
+                dao.updateWatchCheckStatus(
+                    watchId = entry.watchId,
+                    count = newCount,
+                    checkedAt = System.currentTimeMillis(),
+                    coverUrl = resolved.coverUrl.ifBlank { entry.coverUrl }
+                )
+            }
+            _isCheckingWatches.value = false
+            _snackbarEvents.emit(
+                if (totalQueued > 0) "Vérification terminée · $totalQueued nouveau(x) titre(s) en file !"
+                else "Tous vos suivis sont à jour"
+            )
+        }
+    }
+
+    // --- Podcasts (`PodcastsView.vue`) ---
+    fun searchPodcasts(rawQuery: String) {
+        val q = rawQuery.trim()
+        if (q.isBlank()) return
+        if (q.startsWith("http://") || q.startsWith("https://")) {
+            openPodcastFeedUrl(q)
+            return
+        }
+        viewModelScope.launch {
+            _isSearchingPodcasts.value = true
+            _podcastSearchResults.value = PodcastClient.searchPodcasts(q, limit = 18)
+            _isSearchingPodcasts.value = false
+        }
+    }
+
+    fun openPodcastShow(show: PodcastShowCard) {
+        _activePodcastShow.value = show
+        viewModelScope.launch {
+            _isLoadingPodcastEpisodes.value = true
+            runCatching {
+                PodcastClient.fetchEpisodes(
+                    feedUrl = show.feedUrl,
+                    fallbackShowTitle = show.title,
+                    fallbackAuthor = show.author,
+                    fallbackArtwork = show.artworkUrl
+                )
+            }.onSuccess { (resolvedShow, eps) ->
+                _activePodcastShow.value = resolvedShow.copy(
+                    genre = show.genre.ifBlank { resolvedShow.genre }
+                )
+                _activePodcastEpisodes.value = eps
+            }.onFailure { e ->
+                _activePodcastEpisodes.value = emptyList()
+                _snackbarEvents.emit(e.message ?: "Impossible de lire ce flux RSS")
+            }
+            _isLoadingPodcastEpisodes.value = false
+        }
+    }
+
+    fun openPodcastFeedUrl(feedUrl: String) {
+        openPodcastShow(PodcastShowCard(feedUrl = feedUrl.trim(), title = "Flux RSS"))
+    }
+
+    fun closeActivePodcastShow() {
+        _activePodcastShow.value = null
+        _activePodcastEpisodes.value = emptyList()
+    }
+
+    fun togglePodcastSubscription(show: PodcastShowCard) {
+        viewModelScope.launch {
+            val existing = podcastSubscriptions.value.any { it.feedUrl == show.feedUrl }
+            if (existing) {
+                dao.deletePodcastSubscription(show.feedUrl)
+                _snackbarEvents.emit("Désabonné de « ${show.title} »")
+            } else {
+                dao.upsertPodcastSubscription(
+                    PodcastSubscriptionEntity(
+                        feedUrl = show.feedUrl,
+                        title = show.title,
+                        author = show.author,
+                        artworkUrl = show.artworkUrl
+                    )
+                )
+                _snackbarEvents.emit("Abonné à « ${show.title} »")
+            }
+        }
+    }
+
+    fun playPodcastEpisode(ep: PodcastEpisodeItem) {
+        player.togglePreview(ep.toResolvedTrack())
+    }
+
+    fun downloadPodcastEpisode(ep: PodcastEpisodeItem) {
+        enqueueDownload(ep.toResolvedTrack())
+    }
+
+    // --- Playlists & Downloads ---
     private suspend fun ensureLocalPlaylistForCollection(collection: ResolvedCollection): Long {
         val cleanName = collection.title.trim().ifBlank { "Playlist importée" }
+        val expected = collection.tracks.size
         val existing = dao.findExistingPlaylist(
             sourceUrl = collection.sourceUrl.trim(),
             name = cleanName
@@ -410,7 +805,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playlistId = existing.playlistId,
                 name = cleanName,
                 coverUrl = collection.coverUrl.ifBlank { existing.coverUrl },
-                sourceUrl = collection.sourceUrl.ifBlank { existing.sourceUrl }
+                sourceUrl = collection.sourceUrl.ifBlank { existing.sourceUrl },
+                expectedCount = maxOf(expected, existing.expectedCount)
             )
             existing.playlistId
         } else {
@@ -418,13 +814,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 PlaylistEntity(
                     name = cleanName,
                     coverUrl = collection.coverUrl,
-                    sourceUrl = collection.sourceUrl
+                    sourceUrl = collection.sourceUrl,
+                    expectedCount = expected
                 )
             )
         }
     }
 
-    // --- Downloads ---
+    fun syncPlaylistFromSource(playlist: PlaylistEntity) {
+        val url = playlist.sourceUrl.trim()
+        if (url.isBlank()) {
+            viewModelScope.launch { _snackbarEvents.emit("Cette playlist locale n'a pas de lien source à synchroniser") }
+            return
+        }
+        viewModelScope.launch {
+            _snackbarEvents.emit("Synchronisation de « ${playlist.name} »…")
+            runCatching {
+                LinkResolver.resolveLink(
+                    rawInput = url,
+                    cacheDir = downloadEngine.ytdlpCacheDir,
+                    ensureYtDlpReady = downloadEngine::ensureInitialized
+                )
+            }.onSuccess { col ->
+                val plId = ensureLocalPlaylistForCollection(col)
+                val queued = downloadEngine.enqueueCollection(
+                    tracks = col.tracks,
+                    targetPlaylistId = plId,
+                    releaseCategory = ReleaseClassifier.CATEGORY_PLAYLIST
+                )
+                _snackbarEvents.emit(
+                    if (queued > 0) "$queued titre(s) manquant(s) ajouté(s) à la file"
+                    else "Playlist « ${playlist.name} » déjà complète !"
+                )
+            }.onFailure { e ->
+                _snackbarEvents.emit(e.message ?: "Échec de la synchronisation")
+            }
+        }
+    }
+
     fun enqueueDownload(track: ResolvedTrack) {
         viewModelScope.launch {
             val existing = dao.findExistingTrack(track.title, track.artist)
@@ -528,6 +955,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleQueuePause() {
+        val nextPaused = !downloadEngine.isQueuePaused.value
+        downloadEngine.setQueuePaused(nextPaused)
+        viewModelScope.launch {
+            _snackbarEvents.emit(
+                if (nextPaused) "File de téléchargement mise en pause"
+                else "File de téléchargement relancée"
+            )
+        }
+    }
+
     fun retryTask(task: DownloadTaskEntity) {
         downloadEngine.retryTask(task.taskId)
     }
@@ -553,12 +991,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Library & Cover/Lyrics Repair ---
     fun toggleLike(track: TrackEntity) {
+        if (track.id.startsWith("stream:")) return
         viewModelScope.launch {
             dao.setLiked(track.id, !track.liked)
         }
     }
 
     fun repairTrackCover(track: TrackEntity) {
+        if (track.id.startsWith("stream:")) return
         viewModelScope.launch {
             _snackbarEvents.emit("Recherche de la vraie pochette d'album pour « ${track.title} »…")
             downloadEngine.repairTrackCoverAndTags(track)
@@ -581,7 +1021,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 durationSec = track.durationSec
             )
             if (payload.hasAny) {
-                dao.updateLyrics(track.id, payload.synced, payload.plain)
+                if (!track.id.startsWith("stream:")) {
+                    dao.updateLyrics(track.id, payload.synced, payload.plain)
+                }
                 _snackbarEvents.emit(
                     if (payload.synced.isNotBlank()) "Paroles synchronisées enregistrées !"
                     else "Paroles enregistrées !"
@@ -593,6 +1035,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteTrack(track: TrackEntity) {
+        if (track.id.startsWith("stream:")) return
         viewModelScope.launch {
             runCatching { File(track.filePath).delete() }
             if (track.coverPath.isNotBlank()) {
@@ -616,10 +1059,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            dao.renamePlaylist(playlistId, clean)
+            _snackbarEvents.emit("Playlist renommée en « $clean »")
+        }
+    }
+
     fun addTrackToPlaylist(playlistId: Long, trackId: String) {
         viewModelScope.launch {
             dao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = playlistId, trackId = trackId))
             _snackbarEvents.emit("Ajouté à la playlist")
+        }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
+        viewModelScope.launch {
+            dao.removeTrackFromPlaylist(playlistId, trackId)
+            _snackbarEvents.emit("Retiré de la playlist")
         }
     }
 

@@ -5,9 +5,12 @@ import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.ItunesCoverClient
 import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.data.remote.SpotifyResolver
+import com.elfred434.loadtify.data.remote.StreamResolver
 import com.elfred434.loadtify.data.update.AppUpdater
 import com.elfred434.loadtify.data.update.ReleaseAssetInfo
+import com.elfred434.loadtify.model.BuyLinksBuilder
 import com.elfred434.loadtify.model.LrcParser
+import com.elfred434.loadtify.model.PodcastEpisodeItem
 import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedTrack
 import org.junit.Assert.assertEquals
@@ -245,5 +248,47 @@ class CoreLogicTest {
         assertFalse(clean.contains(":"))
         assertFalse(clean.contains("*"))
         assertFalse(clean.contains("?"))
+    }
+
+    @Test
+    fun supportsDowntifyParityStreamingBuyLinksPodcastsAndBadges() {
+        // 1. Release type badge labels
+        assertEquals("Single", ReleaseClassifier.releaseTypeBadgeLabel("single"))
+        assertEquals("EP", ReleaseClassifier.releaseTypeBadgeLabel("ep"))
+        assertEquals("Album", ReleaseClassifier.releaseTypeBadgeLabel("album"))
+
+        // 2. StreamResolver direct videoId extraction & cache keys
+        val ytTrack = ResolvedTrack(
+            id = "yt:dQw4w9WgXcQ",
+            source = "youtube",
+            title = "Never Gonna Give You Up",
+            artist = "Rick Astley",
+            directMediaUrl = "https://music.youtube.com/watch?v=dQw4w9WgXcQ"
+        )
+        assertEquals("dQw4w9WgXcQ", StreamResolver.extractDirectVideoId(ytTrack))
+        assertEquals("vid:dQw4w9WgXcQ", StreamResolver.cacheKeyFor(ytTrack))
+
+        // 3. BuyLinksBuilder artist support links
+        val buyLinks = BuyLinksBuilder.forTrack("Chris Grey", "HAUNTED")
+        assertEquals(5, buyLinks.size)
+        assertTrue(buyLinks.any { it.storeName == "Bandcamp" && it.url.contains("bandcamp.com/search") })
+        assertTrue(buyLinks.any { it.storeName == "Qobuz" && it.url.contains("qobuz.com") })
+
+        // 4. PodcastEpisodeItem -> ResolvedTrack conversion
+        val ep = PodcastEpisodeItem(
+            guid = "ep-01",
+            title = "Épisode #1",
+            showTitle = "Tech & Musique",
+            author = "Studio FR",
+            audioUrl = "https://cdn.example.com/ep1.mp3",
+            artworkUrl = "https://cdn.example.com/cover.jpg",
+            durationSec = 1800
+        )
+        val epTrack = ep.toResolvedTrack()
+        assertEquals("podcast", epTrack.source)
+        assertEquals("https://cdn.example.com/ep1.mp3", epTrack.directMediaUrl)
+
+        // 5. YouTube Music artist channel URL detection
+        assertTrue(LinkResolver.looksLikeSupportedLink("https://music.youtube.com/channel/UC1234567890abcdefghij"))
     }
 }
