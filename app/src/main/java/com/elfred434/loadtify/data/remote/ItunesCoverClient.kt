@@ -47,6 +47,19 @@ object ItunesCoverClient {
         if (url.isBlank()) return true
         val lower = url.lowercase()
 
+        // Explicit playlist/mosaic/editorial/radio Spotify hosts (note: mosaic.scdn.co embeds `ab67616d` tile IDs!)
+        if (lower.contains("mosaic.scdn.co") ||
+            lower.contains("pickasso") ||
+            lower.contains("charts-images") ||
+            lower.contains("seeded-session") ||
+            lower.contains("daily-mix") ||
+            lower.contains("lineup-images") ||
+            lower.contains("newjams") ||
+            lower.contains("thisis-images")
+        ) {
+            return true
+        }
+
         // On Spotify CDNs, ONLY `ab67616d` is a genuine album/single release cover!
         if (lower.contains("scdn.co") || lower.contains("spotifycdn.com")) {
             return !lower.contains("ab67616d")
