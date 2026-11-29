@@ -49,18 +49,18 @@ class CoreLogicTest {
     fun matchesIndividualTrackReleaseAndRejectsUnrelatedCovers() {
         assertTrue(
             ItunesCoverClient.sameSong(
-                wantArtist = "The Weeknd",
-                wantTitle = "Blinding Lights",
-                gotArtist = "The Weeknd",
-                gotTitle = "Blinding Lights"
+                wantedArtist = "The Weeknd",
+                wantedTitle = "Blinding Lights",
+                candidateArtists = listOf("The Weeknd"),
+                candidateTitle = "Blinding Lights"
             )
         )
         assertFalse(
             ItunesCoverClient.sameSong(
-                wantArtist = "The Weeknd",
-                wantTitle = "Blinding Lights",
-                gotArtist = "Random Tribute Band",
-                gotTitle = "Blinding Lights (Karaoke)"
+                wantedArtist = "The Weeknd",
+                wantedTitle = "Blinding Lights",
+                candidateArtists = listOf("Random Tribute Band"),
+                candidateTitle = "Blinding Lights (Karaoke)"
             )
         )
     }
