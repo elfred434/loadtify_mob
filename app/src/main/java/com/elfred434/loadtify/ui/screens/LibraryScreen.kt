@@ -136,7 +136,7 @@ fun LibraryScreen(
 
     val sortedAllTracks = remember(allTracks, sortMode) {
         when (sortMode) {
-            LibrarySort.RECENT -> allTracks.sortedByDescending { it.addedAtMs }
+            LibrarySort.RECENT -> allTracks.sortedByDescending { it.addedAt }
             LibrarySort.TITLE -> allTracks.sortedBy { it.title.lowercase() }
             LibrarySort.MOST_PLAYED -> allTracks.sortedByDescending { it.playCount }
         }
@@ -156,7 +156,7 @@ fun LibraryScreen(
 
     val filteredLiked = remember(likedTracks, filterQuery, sortMode) {
         val base = when (sortMode) {
-            LibrarySort.RECENT -> likedTracks.sortedByDescending { it.addedAtMs }
+            LibrarySort.RECENT -> likedTracks.sortedByDescending { it.addedAt }
             LibrarySort.TITLE -> likedTracks.sortedBy { it.title.lowercase() }
             LibrarySort.MOST_PLAYED -> likedTracks.sortedByDescending { it.playCount }
         }

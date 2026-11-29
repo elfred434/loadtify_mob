@@ -74,6 +74,7 @@ data class ResolvedAlbumCard(
     val artist: String,
     val coverUrl: String,
     val recordType: String = "album", // album, single, ep
+    val releaseYear: String = "",
     val sourceUrl: String
 )
 

@@ -136,8 +136,8 @@ fun HomeScreen(
         libraryTracks.sumOf { runCatching { File(it.filePath).length() }.getOrDefault(0L) }
     }
     val recentPlayed = remember(libraryTracks) {
-        libraryTracks.filter { it.lastPlayedAtMs > 0L }
-            .sortedByDescending { it.lastPlayedAtMs }
+        libraryTracks.filter { it.playCount > 0 }
+            .sortedByDescending { it.playCount }
             .take(8)
     }
 

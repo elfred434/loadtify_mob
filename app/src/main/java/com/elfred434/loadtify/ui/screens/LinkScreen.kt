@@ -241,7 +241,7 @@ fun LinkScreen(
 
         val kicker = buildString {
             append(
-                when (col.type) {
+                when (col.kind) {
                     "playlist" -> "Playlist"
                     "album" -> "Album"
                     "artist" -> "Artiste"
@@ -273,7 +273,7 @@ fun LinkScreen(
                 subtitle = subtitle,
                 coverUrl = col.coverUrl,
                 mosaicCovers = allTracks.map { it.coverUrl }.filter { it.isNotBlank() }.take(4),
-                isRound = col.type == "artist"
+                isRound = col.kind == "artist"
             ) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -335,7 +335,7 @@ fun LinkScreen(
                     }
 
                     // Secondary: `Télécharger comme un album` (`LinkView.vue` line 86)
-                    if (col.type == "playlist" && newCount > 0) {
+                    if (col.kind == "playlist" && newCount > 0) {
                         Row(
                             modifier = Modifier
                                 .height(40.dp)
@@ -363,7 +363,7 @@ fun LinkScreen(
                     }
 
                     // Secondary: `Ajouter à mes playlists` (`LinkView.vue` line 96)
-                    if (col.type == "playlist") {
+                    if (col.kind == "playlist") {
                         Row(
                             modifier = Modifier
                                 .height(40.dp)
