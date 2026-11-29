@@ -41,6 +41,7 @@ import com.elfred434.loadtify.ui.MainViewModel
 import com.elfred434.loadtify.ui.components.AddToPlaylistDialog
 import com.elfred434.loadtify.ui.components.DowntifyBottomNav
 import com.elfred434.loadtify.ui.components.DowntifyTopBar
+import com.elfred434.loadtify.ui.components.LyricsPickerBottomSheet
 import com.elfred434.loadtify.ui.components.MiniPlayerBar
 import com.elfred434.loadtify.ui.components.NowPlayingSheet
 import com.elfred434.loadtify.ui.screens.ChartsScreen
@@ -173,6 +174,18 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
     val isLoadingSimilar by viewModel.isLoadingSimilar.collectAsStateWithLifecycle()
     val isLoadingMoreSimilar by viewModel.isLoadingMoreSimilar.collectAsStateWithLifecycle()
 
+    val searchByLyricsMode by viewModel.searchByLyricsMode.collectAsStateWithLifecycle()
+    val lyricsSearchQuery by viewModel.lyricsSearchQuery.collectAsStateWithLifecycle()
+    val isSearchingByLyrics by viewModel.isSearchingByLyrics.collectAsStateWithLifecycle()
+    val lyricsTrackMatches by viewModel.lyricsTrackMatches.collectAsStateWithLifecycle()
+
+    val lyricsPickerTargetTrack by viewModel.lyricsPickerTargetTrack.collectAsStateWithLifecycle()
+    val lyricsPickerQuery by viewModel.lyricsPickerQuery.collectAsStateWithLifecycle()
+    val lyricsCandidates by viewModel.lyricsCandidates.collectAsStateWithLifecycle()
+    val isSearchingLyricsCandidates by viewModel.isSearchingLyricsCandidates.collectAsStateWithLifecycle()
+    val isFetchingTrackLyrics by viewModel.isFetchingTrackLyrics.collectAsStateWithLifecycle()
+    val missingLyricsScanState by viewModel.missingLyricsScan.collectAsStateWithLifecycle()
+
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
 
     fun navigateTo(route: String) {
@@ -221,6 +234,10 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
         downloadTasks.count {
             it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.DOWNLOADING
         }
+    }
+
+    val missingLyricsCount = remember(allTracks) {
+        allTracks.count { it.syncedLyrics.isBlank() && it.plainLyrics.isBlank() }
     }
 
     fun shareTrackFile(track: TrackEntity) {
@@ -307,6 +324,13 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     downloadedKeys = downloadedKeys,
                     playerState = playerState,
                     onSubmitQueryOrLink = viewModel::submitQueryOrLink,
+                    onOpenLyricsSearch = { phrase ->
+                        viewModel.setSearchByLyricsMode(true)
+                        navigateTo("search")
+                        if (phrase.isNotBlank()) {
+                            viewModel.executeLyricsTrackSearch(phrase)
+                        }
+                    },
                     onPlayLibraryTrack = { queue, idx -> viewModel.player.playTracks(queue, idx) },
                     onDownloadTrack = viewModel::enqueueDownload,
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
@@ -353,6 +377,13 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     downloadedKeys = downloadedKeys,
                     downloadTasks = downloadTasks,
                     playerState = playerState,
+                    searchByLyricsMode = searchByLyricsMode,
+                    lyricsQuery = lyricsSearchQuery,
+                    isSearchingByLyrics = isSearchingByLyrics,
+                    lyricsMatches = lyricsTrackMatches,
+                    onToggleLyricsMode = viewModel::setSearchByLyricsMode,
+                    onSubmitLyricsSearch = { q -> viewModel.executeLyricsTrackSearch(q) },
+                    onPlayLyricMatch = { m -> viewModel.playLyricMatch(m) },
                     onRunRecentSearch = viewModel::executeSearch,
                     onClearRecentSearches = viewModel::clearRecentSearches,
                     onDownloadSingle = viewModel::enqueueDownload,
@@ -376,6 +407,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onDeleteTrack = viewModel::deleteTrack,
                     onShareTrack = ::shareTrackFile,
                     onRefreshLyrics = viewModel::refreshLyricsForTrack,
+                    onOpenLyricsPicker = viewModel::openLyricsPicker,
                     onRepairCover = viewModel::repairTrackCover,
                     onFindSimilar = viewModel::openSimilarForLibraryTrack,
                     onCreatePlaylist = { name -> viewModel.createPlaylist(name) },
@@ -500,10 +532,14 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                 "settings" -> SettingsScreen(
                     settings = settings,
                     tracksCount = allTracks.size,
+                    missingLyricsCount = missingLyricsCount,
+                    missingLyricsScanState = missingLyricsScanState,
                     ytDlpVersion = ytDlpVersion,
                     updateState = updateState,
                     onSelectFormat = viewModel::setAudioFormat,
                     onToggleAutoLyrics = viewModel::setAutoFetchLyrics,
+                    onToggleLyricsSyncedOnly = viewModel::setLyricsSyncedOnly,
+                    onScanMissingLyrics = viewModel::scanAndFetchMissingLyrics,
                     onToggleExportPublicMusic = viewModel::setExportPublicMusic,
                     onUpdateYtDlpEngine = viewModel::updateYtDlpEngine,
                     onCheckUpdates = { viewModel.checkUpdates(silentIfUpToDate = false) },
@@ -534,8 +570,23 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
             },
             onShareTrack = ::shareTrackFile,
             onFetchLyrics = viewModel::refreshLyricsForTrack,
+            onOpenLyricsPicker = viewModel::openLyricsPicker,
+            onShiftLyrics = viewModel::shiftTrackLyrics,
+            isFetchingLyrics = isFetchingTrackLyrics,
             onRepairCover = viewModel::repairTrackCover,
             onFindSimilar = viewModel::openSimilarForLibraryTrack
+        )
+    }
+
+    lyricsPickerTargetTrack?.let { pickerTrack ->
+        LyricsPickerBottomSheet(
+            targetTrack = pickerTrack,
+            initialQuery = lyricsPickerQuery,
+            isLoading = isSearchingLyricsCandidates,
+            candidates = lyricsCandidates,
+            onSearch = viewModel::searchLyricsCandidates,
+            onApplyCandidate = { candidate -> viewModel.applyLyricsCandidate(pickerTrack, candidate) },
+            onDismiss = viewModel::closeLyricsPicker
         )
     }
 

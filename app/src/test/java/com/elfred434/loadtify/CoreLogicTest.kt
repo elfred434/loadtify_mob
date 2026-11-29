@@ -5,6 +5,8 @@ import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.AlbumAffiliationResolver
 import com.elfred434.loadtify.data.remote.ItunesCoverClient
 import com.elfred434.loadtify.data.remote.LinkResolver
+import com.elfred434.loadtify.data.remote.LrcLibClient
+import com.elfred434.loadtify.data.remote.LyricsSearchEngine
 import com.elfred434.loadtify.data.remote.ReleaseArtworkMatch
 import com.elfred434.loadtify.data.remote.SpotifyResolver
 import com.elfred434.loadtify.data.remote.StreamResolver
@@ -429,5 +431,64 @@ class CoreLogicTest {
         assertEquals(1, titleTrackAlbums.size)
         assertEquals("After Hours", titleTrackAlbums.first().first)
         assertEquals("The Weeknd · After Hours", ReleaseClassifier.formatTrackRowSubtitle(titleTrackSaved))
+    }
+
+    @Test
+    fun lyricsParserShiftsTimestampsExtractsMatchingSnippetsAndCleansProviderCredits() {
+        val sampleLrc = """
+            [00:00.50] 作词 : Chris Grey
+            [00:01.00] 作曲 : Chris Grey
+            [00:10.30] Send a chill down to your bones
+            [00:13.97] Watch me behind closed doors
+            [00:18.23] My mind is running out of patience
+        """.trimIndent()
+
+        // 1. Provider credit cleaning (`LrcLibClient.parseCleanedLrcText`)
+        val cleaned = LrcLibClient.parseCleanedLrcText(sampleLrc, "NetEase")
+        assertTrue(cleaned.hasAny)
+        assertFalse(cleaned.plain.contains("作词"))
+        assertTrue(cleaned.synced.contains("Send a chill down to your bones"))
+
+        // Instrumental detection (`纯音乐`) returns empty payload (`!hasAny`)
+        val instrumental = LrcLibClient.parseCleanedLrcText("[00:00.00] 纯音乐，请欣赏", "NetEase")
+        assertFalse(instrumental.hasAny)
+
+        // 2. Excerpt & exact timestamp extraction (`LrcParser.extractMatchingExcerpt`)
+        val matchPair = LrcParser.extractMatchingExcerpt(
+            syncedLyrics = cleaned.synced,
+            plainLyrics = cleaned.plain,
+            query = "chill down to your bones"
+        )
+        assertNotNull(matchPair)
+        assertTrue(matchPair!!.first.contains("Send a chill down to your bones"))
+        assertEquals(10_300L, matchPair.second)
+
+        // 3. LRC timing shift (`LrcParser.shiftTimestamps` +500ms and clamping at 0ms)
+        val shiftedPlus = LrcParser.shiftTimestamps("[00:00.20] Intro\n[00:10.30] Verse", 500L)
+        val parsedPlus = LrcParser.parse(shiftedPlus)
+        assertEquals(700L, parsedPlus[0].timeMs)
+        assertEquals(10_800L, parsedPlus[1].timeMs)
+
+        val shiftedClamped = LrcParser.shiftTimestamps("[00:00.20] Intro\n[00:10.30] Verse", -1000L)
+        val parsedClamped = LrcParser.parse(shiftedClamped)
+        assertEquals(0L, parsedClamped[0].timeMs)
+        assertEquals(9_300L, parsedClamped[1].timeMs)
+
+        // 4. Video title splitting for song-by-lyrics search (`LyricsSearchEngine`)
+        val parsedVideo = LyricsSearchEngine.cleanVideoTitleToSongSeed(
+            rawVideoTitle = "Chris Grey - HAUNTED (Official Lyric Video)",
+            rawChannel = "Chris Grey - Topic"
+        )
+        assertNotNull(parsedVideo)
+        assertEquals("Chris Grey", parsedVideo!!.artistHint)
+        assertEquals("HAUNTED", parsedVideo.titleHint)
+
+        val parsedFallbackChannel = LyricsSearchEngine.cleanVideoTitleToSongSeed(
+            rawVideoTitle = "Blinding Lights (Lyrics)",
+            rawChannel = "The Weeknd - Topic"
+        )
+        assertNotNull(parsedFallbackChannel)
+        assertEquals("The Weeknd", parsedFallbackChannel!!.artistHint)
+        assertEquals("Blinding Lights", parsedFallbackChannel.titleHint)
     }
 }

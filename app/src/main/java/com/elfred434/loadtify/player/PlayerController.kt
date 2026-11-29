@@ -12,6 +12,7 @@ import androidx.media3.session.SessionToken
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.LrcLibClient
 import com.elfred434.loadtify.data.remote.StreamResolver
+import com.elfred434.loadtify.model.LyricTrackMatch
 import com.elfred434.loadtify.model.ResolvedTrack
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +62,8 @@ class PlayerController(
     private var resolveJob: Job? = null
     private var prefetchJob: Job? = null
     private var lyricsJob: Job? = null
+    @Volatile
+    private var pendingSeekMs: Long = 0L
 
     private val trackLookup = ConcurrentHashMap<String, TrackEntity>()
     private val localByContentKey = ConcurrentHashMap<String, TrackEntity>()
@@ -240,17 +243,20 @@ class PlayerController(
             )
         }
 
+        val initialStartPos = pendingSeekMs.also { pendingSeekMs = 0L }.coerceAtLeast(0L)
         mc.shuffleModeEnabled = shuffle
-        mc.setMediaItems(mediaItems, safeIndex, 0L)
+        mc.setMediaItems(mediaItems, safeIndex, initialStartPos)
         if (!initial.id.startsWith(PlayerUiState.STREAM_ID_PREFIX) || resolvedStreamUrls.containsKey(initial.id)) {
             if (!initial.id.startsWith(PlayerUiState.STREAM_ID_PREFIX)) onTrackStarted(initial.id)
             mc.prepare()
+            if (initialStartPos > 0L) mc.seekTo(safeIndex, initialStartPos)
             mc.play()
             if (initial.id.startsWith(PlayerUiState.STREAM_ID_PREFIX)) {
                 fetchLiveStreamLyricsIfNeeded(initial.id)
             }
             prefetchUpcomingStreams(safeIndex)
         } else {
+            pendingSeekMs = initialStartPos
             mc.pause()
             resolveAndSwapCurrentStreamItem(safeIndex, initial.id, autoPlay = true)
             prefetchUpcomingStreams(safeIndex)
@@ -288,6 +294,55 @@ class PlayerController(
      * Plays an entire list of catalog `ResolvedTrack`s as a mixed queue (`LinkScreen`, `Charts`, `Similar`, `Discover`):
      * local tracks play from disk while undownloaded tracks stream in full with 2-track-ahead prefetching.
      */
+    /**
+     * Plays a song found via "Recherche par paroles", pre-attaching its lyrics and
+     * optionally jumping right to the timestamp where the searched line is sung!
+     */
+    fun playLyricMatch(match: LyricTrackMatch, jumpToMatchedLine: Boolean = true) {
+        val seekTarget = if (jumpToMatchedLine && match.matchedTimestampMs != null) {
+            (match.matchedTimestampMs - 1_200L).coerceAtLeast(0L)
+        } else 0L
+
+        val local = localByContentKey[match.track.contentKey]
+        if (local != null && File(local.filePath).exists()) {
+            val enrichedLocal = if (local.syncedLyrics.isBlank() && match.syncedLyrics.isNotBlank()) {
+                local.copy(syncedLyrics = match.syncedLyrics, plainLyrics = match.plainLyrics)
+            } else local
+            trackLookup[enrichedLocal.id] = enrichedLocal
+            pendingSeekMs = seekTarget
+            playTracks(listOf(enrichedLocal), startIndex = 0)
+            return
+        }
+
+        val synth = syntheticTrackForResolved(match.track).let { base ->
+            if (match.syncedLyrics.isNotBlank() || match.plainLyrics.isNotBlank()) {
+                base.copy(
+                    syncedLyrics = match.syncedLyrics.ifBlank { base.syncedLyrics },
+                    plainLyrics = match.plainLyrics.ifBlank { base.plainLyrics }
+                )
+            } else base
+        }
+        trackLookup[synth.id] = synth
+        pendingSeekMs = seekTarget
+        playTracks(listOf(synth), startIndex = 0)
+    }
+
+    /**
+     * Immediately updates lyrics on ANY track (`stream:...` OR local `TrackEntity`) so
+     * `NowPlayingSheet` reflects newly searched, picked, or shifted lyrics in real time.
+     */
+    fun applyLyricsToTrack(trackId: String, synced: String, plain: String) {
+        val existing = trackLookup[trackId] ?: _state.value.currentTrack?.takeIf { it.id == trackId } ?: return
+        val updated = existing.copy(syncedLyrics = synced, plainLyrics = plain)
+        trackLookup[trackId] = updated
+        _state.update { prev ->
+            prev.copy(
+                currentTrack = if (prev.currentTrack?.id == trackId) updated else prev.currentTrack,
+                queue = prev.queue.map { q -> if (q.id == trackId) updated else q }
+            )
+        }
+    }
+
     fun playMixedQueue(
         tracks: List<ResolvedTrack>,
         startIndex: Int = 0,
@@ -424,7 +479,8 @@ class PlayerController(
                             isFullTrackStream = stream.isFullTrack
                         )
                     }
-                    mc.seekTo(queueIndex, 0L)
+                    val targetPos = pendingSeekMs.also { pendingSeekMs = 0L }.coerceAtLeast(0L)
+                    mc.seekTo(queueIndex, targetPos)
                     mc.prepare()
                     if (autoPlay) mc.play()
                 }

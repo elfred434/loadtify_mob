@@ -19,6 +19,7 @@ import com.elfred434.loadtify.data.local.WatchEntryEntity
 import com.elfred434.loadtify.data.remote.DeezerApi
 import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.data.remote.LrcLibClient
+import com.elfred434.loadtify.data.remote.LyricsSearchEngine
 import com.elfred434.loadtify.data.remote.PodcastClient
 import com.elfred434.loadtify.data.remote.YouTubeMusicClient
 import com.elfred434.loadtify.data.update.ApkInstallPreparation
@@ -28,6 +29,10 @@ import com.elfred434.loadtify.data.update.UpdateCheckResult
 import com.elfred434.loadtify.model.AudioFormat
 import com.elfred434.loadtify.model.ChartBundle
 import com.elfred434.loadtify.model.DiscoverBundle
+import com.elfred434.loadtify.model.LrcParser
+import com.elfred434.loadtify.model.LyricTrackMatch
+import com.elfred434.loadtify.model.LyricsCandidate
+import com.elfred434.loadtify.model.MissingLyricsScanState
 import com.elfred434.loadtify.model.PodcastEpisodeItem
 import com.elfred434.loadtify.model.PodcastShowCard
 import com.elfred434.loadtify.model.ReleaseClassifier
@@ -123,6 +128,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches
+
+    // --- Lyrics Search ("Trouver un titre par ses paroles") & Interactive Lyrics Picker ---
+    private val _searchByLyricsMode = MutableStateFlow(false)
+    val searchByLyricsMode: StateFlow<Boolean> = _searchByLyricsMode
+
+    private val _lyricsSearchQuery = MutableStateFlow("")
+    val lyricsSearchQuery: StateFlow<String> = _lyricsSearchQuery
+
+    private val _isSearchingByLyrics = MutableStateFlow(false)
+    val isSearchingByLyrics: StateFlow<Boolean> = _isSearchingByLyrics
+
+    private val _lyricsTrackMatches = MutableStateFlow<List<LyricTrackMatch>>(emptyList())
+    val lyricsTrackMatches: StateFlow<List<LyricTrackMatch>> = _lyricsTrackMatches
+
+    private val _isFetchingTrackLyrics = MutableStateFlow(false)
+    val isFetchingTrackLyrics: StateFlow<Boolean> = _isFetchingTrackLyrics
+
+    private val _lyricsPickerTargetTrack = MutableStateFlow<TrackEntity?>(null)
+    val lyricsPickerTargetTrack: StateFlow<TrackEntity?> = _lyricsPickerTargetTrack
+
+    private val _lyricsPickerQuery = MutableStateFlow("")
+    val lyricsPickerQuery: StateFlow<String> = _lyricsPickerQuery
+
+    private val _isSearchingLyricsCandidates = MutableStateFlow(false)
+    val isSearchingLyricsCandidates: StateFlow<Boolean> = _isSearchingLyricsCandidates
+
+    private val _lyricsCandidates = MutableStateFlow<List<LyricsCandidate>>(emptyList())
+    val lyricsCandidates: StateFlow<List<LyricsCandidate>> = _lyricsCandidates
+
+    private val _missingLyricsScan = MutableStateFlow(MissingLyricsScanState())
+    val missingLyricsScan: StateFlow<MissingLyricsScanState> = _missingLyricsScan
 
     // --- 4-Tab Charts State (`ChartsView.vue`) ---
     private val _chartBundle = MutableStateFlow(ChartBundle())
@@ -250,7 +286,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             openLink(trimmed)
         } else {
             requestNavigation("search")
-            executeSearch(trimmed)
+            if (_searchByLyricsMode.value) {
+                executeLyricsTrackSearch(trimmed)
+            } else {
+                executeSearch(trimmed)
+            }
         }
     }
 
@@ -348,6 +388,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             (listOf(input) + prev.filterNot { it.equals(input, ignoreCase = true) }).take(10)
         }
 
+        // Also trigger lyric-phrase search automatically when typing 3+ words so the `Paroles` tab is ready!
+        if (input.split(Regex("\\s+")).size >= 3) {
+            executeLyricsTrackSearch(input, syncMainQuery = false)
+        }
+
         viewModelScope.launch {
             val tracksDef = async { runCatching { DeezerApi.searchTracks(input, 30) }.getOrDefault(emptyList()) }
             val albumsDef = async { runCatching { DeezerApi.searchAlbums(input, 14) }.getOrDefault(emptyList()) }
@@ -366,6 +411,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _searchError.value = "Aucun résultat trouvé pour « $input »."
             }
         }
+    }
+
+    fun setSearchByLyricsMode(enabled: Boolean) {
+        _searchByLyricsMode.value = enabled
+        if (enabled && _searchQuery.value.isNotBlank() && _lyricsSearchQuery.value != _searchQuery.value) {
+            executeLyricsTrackSearch(_searchQuery.value, syncMainQuery = false)
+        }
+    }
+
+    fun executeLyricsTrackSearch(rawPhrase: String, syncMainQuery: Boolean = true) {
+        val phrase = rawPhrase.trim()
+        if (phrase.isBlank()) {
+            _lyricsSearchQuery.value = ""
+            _lyricsTrackMatches.value = emptyList()
+            return
+        }
+        if (LinkResolver.looksLikeSupportedLink(phrase)) {
+            openLink(phrase)
+            return
+        }
+        _lyricsSearchQuery.value = phrase
+        if (syncMainQuery) {
+            _searchQuery.value = phrase
+            _recentSearches.update { prev ->
+                (listOf(phrase) + prev.filterNot { it.equals(phrase, ignoreCase = true) }).take(10)
+            }
+        }
+        _isSearchingByLyrics.value = true
+        viewModelScope.launch {
+            val results = runCatching {
+                LyricsSearchEngine.searchTracksByLyrics(
+                    rawPhrase = phrase,
+                    localLibraryTracks = allTracks.value
+                )
+            }.getOrDefault(emptyList())
+            _lyricsTrackMatches.value = results
+            _isSearchingByLyrics.value = false
+        }
+    }
+
+    fun playLyricMatch(match: LyricTrackMatch, jumpToMatchedLine: Boolean = true) {
+        player.playLyricMatch(match, jumpToMatchedLine = jumpToMatchedLine)
     }
 
     fun clearRecentSearches() {
@@ -1057,24 +1144,155 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshLyricsForTrack(track: TrackEntity) {
         viewModelScope.launch {
-            _snackbarEvents.emit("Recherche des paroles synchronisées…")
+            _isFetchingTrackLyrics.value = true
+            _snackbarEvents.emit("Recherche des paroles (LRCLIB · Kugou · NetEase)…")
+            val syncedOnly = settingsStore.settingsFlow.first().lyricsSyncedOnly
             val payload = LrcLibClient.fetchLyrics(
                 title = track.title,
                 artist = track.artist,
                 album = track.album,
-                durationSec = track.durationSec
+                durationSec = track.durationSec,
+                syncedOnly = syncedOnly
             )
+            _isFetchingTrackLyrics.value = false
             if (payload.hasAny) {
+                player.applyLyricsToTrack(track.id, payload.synced, payload.plain)
                 if (!track.id.startsWith("stream:")) {
-                    dao.updateLyrics(track.id, payload.synced, payload.plain)
+                    downloadEngine.saveAndEmbedTrackLyrics(track, payload.synced, payload.plain)
                 }
+                val providerSuffix = if (payload.provider.isNotBlank()) " (${payload.provider})" else ""
                 _snackbarEvents.emit(
-                    if (payload.synced.isNotBlank()) "Paroles synchronisées enregistrées !"
-                    else "Paroles enregistrées !"
+                    if (payload.synced.isNotBlank()) "Paroles synchronisées enregistrées$providerSuffix !"
+                    else "Paroles enregistrées$providerSuffix !"
                 )
             } else {
-                _snackbarEvents.emit("Aucune parole trouvée sur LRCLIB pour ce titre")
+                // Automatically open the manual Lyrics Finder so the user can adjust the query & pick!
+                openLyricsPicker(track)
+                _snackbarEvents.emit("Aucune correspondance directe — choisissez ou affinez la recherche")
             }
+        }
+    }
+
+    fun openLyricsPicker(track: TrackEntity) {
+        val defaultQuery = "${track.artist.split(",").firstOrNull()?.trim().orEmpty()} ${LrcLibClient.cleanSearchTitle(track.title)}".trim()
+        _lyricsPickerTargetTrack.value = track
+        _lyricsPickerQuery.value = defaultQuery
+        searchLyricsCandidates(defaultQuery)
+    }
+
+    fun closeLyricsPicker() {
+        _lyricsPickerTargetTrack.value = null
+        _lyricsCandidates.value = emptyList()
+        _isSearchingLyricsCandidates.value = false
+    }
+
+    fun searchLyricsCandidates(rawQuery: String) {
+        val target = _lyricsPickerTargetTrack.value
+        val q = rawQuery.trim()
+        _lyricsPickerQuery.value = rawQuery
+        if (q.isBlank()) {
+            _lyricsCandidates.value = emptyList()
+            return
+        }
+        _isSearchingLyricsCandidates.value = true
+        viewModelScope.launch {
+            val hits = runCatching {
+                LrcLibClient.searchCandidates(
+                    rawQuery = q,
+                    artistHint = target?.artist.orEmpty(),
+                    titleHint = target?.title.orEmpty(),
+                    durationSec = target?.durationSec ?: 0
+                )
+            }.getOrDefault(emptyList())
+            _lyricsCandidates.value = hits
+            _isSearchingLyricsCandidates.value = false
+        }
+    }
+
+    fun applyLyricsCandidate(track: TrackEntity, candidate: LyricsCandidate) {
+        viewModelScope.launch {
+            player.applyLyricsToTrack(track.id, candidate.syncedLyrics, candidate.plainLyrics)
+            if (!track.id.startsWith("stream:")) {
+                downloadEngine.saveAndEmbedTrackLyrics(track, candidate.syncedLyrics, candidate.plainLyrics)
+            }
+            closeLyricsPicker()
+            _snackbarEvents.emit(
+                if (candidate.isSynced) "Paroles synchronisées appliquées (${candidate.provider})"
+                else "Paroles appliquées (${candidate.provider})"
+            )
+        }
+    }
+
+    fun shiftTrackLyrics(track: TrackEntity, offsetMs: Long) {
+        if (track.syncedLyrics.isBlank() || offsetMs == 0L) return
+        viewModelScope.launch {
+            val shifted = LrcParser.shiftTimestamps(track.syncedLyrics, offsetMs)
+            player.applyLyricsToTrack(track.id, shifted, track.plainLyrics)
+            if (!track.id.startsWith("stream:")) {
+                downloadEngine.saveAndEmbedTrackLyrics(track, shifted, track.plainLyrics)
+            }
+            _snackbarEvents.emit("Synchronisation des paroles enregistrée")
+        }
+    }
+
+    /**
+     * Port of Downtify's `UpgradeView.vue` `lyricsQuickButton` ("Analyser et trouver les paroles"):
+     * Scans all downloaded tracks missing lyrics (or missing synced lyrics when `lyricsSyncedOnly` is on)
+     * and enriches + embeds them in parallel.
+     */
+    fun scanAndFetchMissingLyrics() {
+        if (_missingLyricsScan.value.isScanning) return
+        viewModelScope.launch {
+            val settings = settingsStore.settingsFlow.first()
+            val syncedOnly = settings.lyricsSyncedOnly
+            val all = dao.getAllTracks()
+            val missing = all.filter { t ->
+                if (syncedOnly) t.syncedLyrics.isBlank()
+                else (t.syncedLyrics.isBlank() && t.plainLyrics.isBlank())
+            }
+            if (missing.isEmpty()) {
+                _snackbarEvents.emit("Tous vos titres ont déjà leurs paroles !")
+                return@launch
+            }
+            _missingLyricsScan.value = MissingLyricsScanState(
+                isScanning = true,
+                processed = 0,
+                total = missing.size,
+                added = 0,
+                notFound = 0
+            )
+            var added = 0
+            var missed = 0
+            for ((idx, track) in missing.withIndex()) {
+                _missingLyricsScan.update { it.copy(currentTitle = track.title) }
+                val payload = runCatching {
+                    LrcLibClient.fetchLyrics(
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        durationSec = track.durationSec,
+                        syncedOnly = syncedOnly
+                    )
+                }.getOrNull()
+
+                if (payload != null && payload.hasAny) {
+                    downloadEngine.saveAndEmbedTrackLyrics(track, payload.synced, payload.plain)
+                    player.applyLyricsToTrack(track.id, payload.synced, payload.plain)
+                    added++
+                } else {
+                    missed++
+                }
+                _missingLyricsScan.value = MissingLyricsScanState(
+                    isScanning = true,
+                    processed = idx + 1,
+                    total = missing.size,
+                    added = added,
+                    notFound = missed,
+                    currentTitle = track.title
+                )
+            }
+            _missingLyricsScan.update { it.copy(isScanning = false) }
+            _snackbarEvents.emit("Paroles ajoutées : $added · Introuvables : $missed")
         }
     }
 
@@ -1141,6 +1359,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setAutoFetchLyrics(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setAutoFetchLyrics(enabled) }
+    }
+
+    fun setLyricsSyncedOnly(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setLyricsSyncedOnly(enabled) }
     }
 
     fun setExportPublicMusic(enabled: Boolean) {

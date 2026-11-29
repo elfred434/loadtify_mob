@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
@@ -128,6 +129,7 @@ fun LibraryScreen(
     onDeleteTrack: (TrackEntity) -> Unit,
     onShareTrack: (TrackEntity) -> Unit,
     onRefreshLyrics: (TrackEntity) -> Unit,
+    onOpenLyricsPicker: ((TrackEntity) -> Unit)? = null,
     onRepairCover: (TrackEntity) -> Unit,
     onFindSimilar: (TrackEntity) -> Unit,
     onCreatePlaylist: (String) -> Unit,
@@ -164,7 +166,8 @@ fun LibraryScreen(
             sortedAllTracks.filter {
                 it.title.lowercase().contains(q) ||
                     it.artist.lowercase().contains(q) ||
-                    it.album.lowercase().contains(q)
+                    it.album.lowercase().contains(q) ||
+                    (q.length >= 3 && (it.plainLyrics.lowercase().contains(q) || it.syncedLyrics.lowercase().contains(q)))
             }
         }
         if (formatFilter == "all") byQuery
@@ -187,7 +190,8 @@ fun LibraryScreen(
             base.filter {
                 it.title.lowercase().contains(q) ||
                     it.artist.lowercase().contains(q) ||
-                    it.album.lowercase().contains(q)
+                    it.album.lowercase().contains(q) ||
+                    (q.length >= 3 && (it.plainLyrics.lowercase().contains(q) || it.syncedLyrics.lowercase().contains(q)))
             }
         }
     }
@@ -548,6 +552,7 @@ fun LibraryScreen(
                             { onRemoveTrackFromPlaylist(deletePlaylistId, track.id) }
                         } else null,
                         onRefreshLyrics = { onRefreshLyrics(track) },
+                        onOpenLyricsPicker = onOpenLyricsPicker?.let { fn -> { fn(track) } },
                         onRepairCover = { onRepairCover(track) },
                         onFindSimilar = { onFindSimilar(track) },
                         onShare = { onShareTrack(track) },
@@ -643,7 +648,7 @@ fun LibraryScreen(
                 Box(modifier = Modifier.weight(1f)) {
                     if (filterQuery.isEmpty()) {
                         Text(
-                            text = "Filtrer votre bibliothèque…",
+                            text = "Filtrer titres, artistes ou paroles…",
                             fontSize = 13.sp,
                             color = NocturneFaint,
                             maxLines = 1,
@@ -951,6 +956,7 @@ fun LibraryScreen(
                                     onToggleLike = { onToggleLike(track) },
                                     onAddToPlaylist = { trackForPlaylistDialog = track },
                                     onRefreshLyrics = { onRefreshLyrics(track) },
+                                    onOpenLyricsPicker = onOpenLyricsPicker?.let { fn -> { fn(track) } },
                                     onRepairCover = { onRepairCover(track) },
                                     onFindSimilar = { onFindSimilar(track) },
                                     onShare = { onShareTrack(track) },
@@ -982,6 +988,7 @@ fun LibraryScreen(
                                 onToggleLike = { onToggleLike(track) },
                                 onAddToPlaylist = { trackForPlaylistDialog = track },
                                 onRefreshLyrics = { onRefreshLyrics(track) },
+                                onOpenLyricsPicker = onOpenLyricsPicker?.let { fn -> { fn(track) } },
                                 onRepairCover = { onRepairCover(track) },
                                 onFindSimilar = { onFindSimilar(track) },
                                 onShare = { onShareTrack(track) },
@@ -1028,6 +1035,7 @@ private fun LibrarySongRow(
     onAddToPlaylist: () -> Unit,
     onRemoveFromCurrentPlaylist: (() -> Unit)? = null,
     onRefreshLyrics: () -> Unit,
+    onOpenLyricsPicker: (() -> Unit)? = null,
     onRepairCover: () -> Unit,
     onFindSimilar: () -> Unit,
     onShare: () -> Unit,
@@ -1163,13 +1171,23 @@ private fun LibrarySongRow(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("Actualiser les paroles") },
+                    text = { Text("Actualiser les paroles auto") },
                     leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                     onClick = {
                         menuExpanded = false
                         onRefreshLyrics()
                     }
                 )
+                if (onOpenLyricsPicker != null) {
+                    DropdownMenuItem(
+                        text = { Text("Rechercher / choisir les paroles…") },
+                        leadingIcon = { Icon(Icons.Rounded.Lyrics, contentDescription = null) },
+                        onClick = {
+                            menuExpanded = false
+                            onOpenLyricsPicker()
+                        }
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text("Partager") },
                     leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },

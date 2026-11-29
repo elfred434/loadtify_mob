@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.BuildConfig
 import com.elfred434.loadtify.data.local.UserSettings
 import com.elfred434.loadtify.model.AudioFormat
+import com.elfred434.loadtify.model.MissingLyricsScanState
 import com.elfred434.loadtify.ui.UpdateUiState
 import com.elfred434.loadtify.ui.components.DowntifyLogoMark
 import com.elfred434.loadtify.ui.theme.NocturneAccent
@@ -62,10 +63,14 @@ import com.elfred434.loadtify.ui.theme.NocturneText
 fun SettingsScreen(
     settings: UserSettings,
     tracksCount: Int,
+    missingLyricsCount: Int = 0,
+    missingLyricsScanState: MissingLyricsScanState = MissingLyricsScanState(),
     ytDlpVersion: String,
     updateState: UpdateUiState,
     onSelectFormat: (AudioFormat) -> Unit,
     onToggleAutoLyrics: (Boolean) -> Unit,
+    onToggleLyricsSyncedOnly: (Boolean) -> Unit = {},
+    onScanMissingLyrics: () -> Unit = {},
     onToggleExportPublicMusic: (Boolean) -> Unit,
     onUpdateYtDlpEngine: () -> Unit,
     onCheckUpdates: () -> Unit,
@@ -278,13 +283,13 @@ fun SettingsScreen(
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            "Paroles synchronisées automatiques",
+                            "Paroles automatiques au téléchargement",
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
                             color = NocturneText
                         )
                         Text(
-                            "Télécharge automatiquement les paroles LRC via LRCLIB.",
+                            "Recherche les paroles via LRCLIB, Kugou et NetEase et crée le fichier .lrc.",
                             fontSize = 12.sp,
                             color = NocturneMuted
                         )
@@ -297,6 +302,126 @@ fun SettingsScreen(
                             checkedTrackColor = NocturneButtonGreen
                         )
                     )
+                }
+
+                HorizontalDivider(color = NocturneLine2)
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Lyrics, contentDescription = null, tint = NocturneAccent)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Paroles synchronisées uniquement (.lrc)",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            color = NocturneText
+                        )
+                        Text(
+                            "Ignore les paroles en texte brut sans horodatage lors de la recherche auto.",
+                            fontSize = 12.sp,
+                            color = NocturneMuted
+                        )
+                    }
+                    Switch(
+                        checked = settings.lyricsSyncedOnly,
+                        onCheckedChange = onToggleLyricsSyncedOnly,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = NocturneButtonGreen
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = NocturneLine2)
+
+                // Batch Missing Lyrics Scanner (`UpgradeView.vue` "Analyser et trouver les paroles")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Paroles manquantes dans la bibliothèque",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = NocturneText
+                            )
+                            Text(
+                                text = if (missingLyricsCount == 0) {
+                                    "Tous vos titres disposent déjà de paroles !"
+                                } else {
+                                    "$missingLyricsCount titre(s) sans paroles détecté(s)"
+                                },
+                                fontSize = 12.sp,
+                                color = if (missingLyricsCount == 0) NocturneAccent else NocturneMuted
+                            )
+                        }
+                    }
+
+                    if (missingLyricsScanState.isScanning) {
+                        val frac = if (missingLyricsScanState.total > 0) {
+                            missingLyricsScanState.processed.toFloat() / missingLyricsScanState.total.toFloat()
+                        } else 0f
+                        LinearProgressIndicator(
+                            progress = { frac.coerceIn(0f, 1f) },
+                            color = NocturneAccent,
+                            trackColor = NocturneSurface2,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                        )
+                        Text(
+                            text = "${missingLyricsScanState.processed}/${missingLyricsScanState.total} · ${missingLyricsScanState.added} trouvée(s) · ${missingLyricsScanState.currentTitle}",
+                            fontSize = 11.5.sp,
+                            color = NocturneMuted,
+                            maxLines = 1
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (missingLyricsCount > 0 && !missingLyricsScanState.isScanning) NocturneButtonGreen else NocturneSurface2)
+                            .border(1.dp, NocturneLine3, RoundedCornerShape(10.dp))
+                            .clickable(
+                                enabled = !missingLyricsScanState.isScanning && tracksCount > 0,
+                                onClick = onScanMissingLyrics
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (missingLyricsScanState.isScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = NocturneAccent
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.Lyrics,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = if (missingLyricsScanState.isScanning) {
+                                    "Analyse en cours…"
+                                } else {
+                                    "Analyser et trouver les paroles"
+                                },
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White
+                            )
+                        }
+                    }
                 }
 
                 HorizontalDivider(color = NocturneLine2)

@@ -44,12 +44,15 @@ import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalUriHandler
 import com.elfred434.loadtify.model.BuyLinksBuilder
@@ -171,6 +174,9 @@ fun NowPlayingSheet(
     onAddToPlaylist: (TrackEntity) -> Unit,
     onShareTrack: (TrackEntity) -> Unit,
     onFetchLyrics: (TrackEntity) -> Unit,
+    onOpenLyricsPicker: ((TrackEntity) -> Unit)? = null,
+    onShiftLyrics: ((TrackEntity, Long) -> Unit)? = null,
+    isFetchingLyrics: Boolean = false,
     onRepairCover: (TrackEntity) -> Unit,
     onFindSimilar: (TrackEntity) -> Unit
 ) {
@@ -182,6 +188,9 @@ fun NowPlayingSheet(
     var overflowOpen by remember { mutableStateOf(false) }
     var sleepMenuOpen by remember { mutableStateOf(false) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
+    var adjustingLyricsTiming by remember(track.id) { mutableStateOf(false) }
+    var lyricsOffsetHalfSteps by remember(track.id) { mutableIntStateOf(0) } // each step = 500ms
+    val previewOffsetMs = lyricsOffsetHalfSteps * 500L
 
     LaunchedEffect(sleepRemainingSec) {
         if (sleepRemainingSec > 0) {
@@ -206,8 +215,8 @@ fun NowPlayingSheet(
     }
 
     val syncedLines = remember(track.syncedLyrics) { LrcParser.parse(track.syncedLyrics) }
-    val activeIdx = remember(syncedLines, playerState.positionMs) {
-        LrcParser.activeLineIndex(syncedLines, playerState.positionMs)
+    val activeIdx = remember(syncedLines, playerState.positionMs, previewOffsetMs) {
+        LrcParser.activeLineIndex(syncedLines, (playerState.positionMs - previewOffsetMs).coerceAtLeast(0L))
     }
     val listState = rememberLazyListState()
 
@@ -409,13 +418,23 @@ fun NowPlayingSheet(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Actualiser les paroles (LRCLIB)") },
+                                text = { Text("Actualiser les paroles auto") },
                                 leadingIcon = { Icon(Icons.Rounded.Refresh, contentDescription = null) },
                                 onClick = {
                                     overflowOpen = false
                                     onFetchLyrics(track)
                                 }
                             )
+                            if (onOpenLyricsPicker != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Rechercher / choisir les paroles…") },
+                                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        onOpenLyricsPicker(track)
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Ajouter à une playlist") },
                                 leadingIcon = { Icon(Icons.Rounded.PlaylistAdd, contentDescription = null) },
@@ -519,76 +538,282 @@ fun NowPlayingSheet(
                         }
 
                         MobilePanel.LYRICS, MobilePanel.KARAOKE -> {
-                            when {
-                                syncedLines.isNotEmpty() -> {
-                                    LazyColumn(
-                                        state = listState,
-                                        contentPadding = PaddingValues(vertical = 36.dp),
-                                        verticalArrangement = Arrangement.spacedBy(18.dp),
-                                        modifier = Modifier.fillMaxSize()
-                                    ) {
-                                        itemsIndexed(syncedLines) { idx, line ->
-                                            val isCurrent = idx == activeIdx
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                when {
+                                    syncedLines.isNotEmpty() -> {
+                                        LazyColumn(
+                                            state = listState,
+                                            contentPadding = PaddingValues(top = 46.dp, bottom = if (adjustingLyricsTiming) 96.dp else 36.dp),
+                                            verticalArrangement = Arrangement.spacedBy(18.dp),
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            itemsIndexed(syncedLines) { idx, line ->
+                                                val isCurrent = idx == activeIdx
+                                                Text(
+                                                    text = line.text.ifBlank { "♪" },
+                                                    fontSize = when {
+                                                        isCurrent && isKaraoke -> 27.sp
+                                                        isCurrent -> 23.sp
+                                                        else -> 17.5.sp
+                                                    },
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = when {
+                                                        isCurrent && isKaraoke -> palette.soft
+                                                        isCurrent -> Color.White
+                                                        else -> Color.White.copy(alpha = 0.34f)
+                                                    },
+                                                    textAlign = if (isKaraoke) TextAlign.Center else TextAlign.Start,
+                                                    lineHeight = if (isCurrent) 32.sp else 25.sp,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            onSeekTo((line.timeMs + previewOffsetMs).coerceAtLeast(0L))
+                                                        }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    track.plainLyrics.isNotBlank() -> {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(top = 46.dp, bottom = 16.dp)
+                                        ) {
                                             Text(
-                                                text = line.text.ifBlank { "♪" },
-                                                fontSize = when {
-                                                    isCurrent && isKaraoke -> 27.sp
-                                                    isCurrent -> 23.sp
-                                                    else -> 17.5.sp
-                                                },
-                                                fontWeight = FontWeight.Bold,
-                                                color = when {
-                                                    isCurrent && isKaraoke -> palette.soft
-                                                    isCurrent -> Color.White
-                                                    else -> Color.White.copy(alpha = 0.34f)
-                                                },
-                                                textAlign = if (isKaraoke) TextAlign.Center else TextAlign.Start,
-                                                lineHeight = if (isCurrent) 32.sp else 25.sp,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable { onSeekTo(line.timeMs) }
+                                                text = track.plainLyrics,
+                                                fontSize = 16.5.sp,
+                                                color = Color.White.copy(alpha = 0.90f),
+                                                lineHeight = 27.sp
                                             )
+                                            Spacer(Modifier.height(14.dp))
+                                            Text(
+                                                text = "Ces paroles ne sont pas synchronisées.",
+                                                fontSize = 12.sp,
+                                                color = Color.White.copy(alpha = 0.48f)
+                                            )
+                                        }
+                                    }
+
+                                    isFetchingLyrics -> {
+                                        Column(
+                                            modifier = Modifier.align(Alignment.Center),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            CircularProgressIndicator(
+                                                color = Color.White,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(30.dp)
+                                            )
+                                            Spacer(Modifier.height(12.dp))
+                                            Text(
+                                                text = "Recherche des paroles (LRCLIB · Kugou · NetEase)…",
+                                                fontSize = 13.5.sp,
+                                                color = Color.White.copy(alpha = 0.78f),
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+
+                                    else -> {
+                                        Column(
+                                            modifier = Modifier.align(Alignment.Center),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Text(
+                                                text = "Pas de paroles pour ce titre.",
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White.copy(alpha = 0.80f),
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                text = "Lancez la recherche automatique ou choisissez une version manuellement.",
+                                                fontSize = 12.5.sp,
+                                                color = Color.White.copy(alpha = 0.50f),
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(horizontal = 18.dp)
+                                            )
+                                            Spacer(Modifier.height(16.dp))
+                                            Button(
+                                                onClick = { onFetchLyrics(track) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = NocturneButtonGreen,
+                                                    contentColor = Color.White
+                                                )
+                                            ) {
+                                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Rechercher les paroles")
+                                            }
+                                            if (onOpenLyricsPicker != null) {
+                                                Spacer(Modifier.height(8.dp))
+                                                Row(
+                                                    modifier = Modifier
+                                                        .height(36.dp)
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(Color.White.copy(alpha = 0.12f))
+                                                        .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(50))
+                                                        .clickable { onOpenLyricsPicker(track) }
+                                                        .padding(horizontal = 16.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Search,
+                                                        contentDescription = null,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "Recherche manuelle…",
+                                                        fontSize = 12.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color.White
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
 
-                                track.plainLyrics.isNotBlank() -> {
-                                    Column(
+                                // Top floating lyrics controls (`Chercher / Changer` + `Synchronisation`)
+                                if (syncedLines.isNotEmpty() || track.plainLyrics.isNotBlank()) {
+                                    Row(
                                         modifier = Modifier
-                                            .fillMaxSize()
-                                            .verticalScroll(rememberScrollState())
-                                            .padding(vertical = 12.dp)
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text(
-                                            text = track.plainLyrics,
-                                            fontSize = 16.5.sp,
-                                            color = Color.White.copy(alpha = 0.90f),
-                                            lineHeight = 27.sp
-                                        )
+                                        if (onOpenLyricsPicker != null) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .height(32.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color.Black.copy(alpha = 0.42f))
+                                                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
+                                                    .clickable { onOpenLyricsPicker(track) }
+                                                    .padding(horizontal = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Search,
+                                                    contentDescription = "Rechercher d'autres paroles",
+                                                    tint = Color.White.copy(alpha = 0.88f),
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = "Chercher",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = Color.White.copy(alpha = 0.88f)
+                                                )
+                                            }
+                                        }
+                                        if (syncedLines.isNotEmpty() && onShiftLyrics != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (adjustingLyricsTiming) Color.White.copy(alpha = 0.24f)
+                                                        else Color.Black.copy(alpha = 0.42f)
+                                                    )
+                                                    .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                                    .clickable { adjustingLyricsTiming = !adjustingLyricsTiming },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Timer,
+                                                    contentDescription = "Ajuster la synchronisation des paroles",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
-                                else -> {
+                                // Downtify `LyricsPanel.vue` timing offset float-bar (`-0.5s` / `+0.5s` / `Réinitialiser` / `Enregistrer`)
+                                if (adjustingLyricsTiming && syncedLines.isNotEmpty() && onShiftLyrics != null) {
+                                    val secVal = previewOffsetMs / 1000.0
+                                    val offsetLabel = if (previewOffsetMs > 0) {
+                                        String.format(java.util.Locale.US, "+%.1f s", secVal)
+                                    } else {
+                                        String.format(java.util.Locale.US, "%.1f s", secVal)
+                                    }
                                     Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
-                                        Text(
-                                            text = "Aucune parole enregistrée pour ce titre.",
-                                            color = Color.White.copy(alpha = 0.70f),
-                                            textAlign = TextAlign.Center
-                                        )
-                                        Spacer(Modifier.height(14.dp))
-                                        Button(
-                                            onClick = { onFetchLyrics(track) },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = NocturneButtonGreen,
-                                                contentColor = Color.White
-                                            )
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(Color.Black.copy(alpha = 0.72f))
+                                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Rechercher les paroles")
+                                            IconButton(
+                                                onClick = { lyricsOffsetHalfSteps -= 1 },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Remove, contentDescription = "Plus tôt", tint = Color.White, modifier = Modifier.size(17.dp))
+                                            }
+                                            Text(
+                                                text = offsetLabel,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.width(54.dp)
+                                            )
+                                            IconButton(
+                                                onClick = { lyricsOffsetHalfSteps += 1 },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Add, contentDescription = "Plus tard", tint = Color.White, modifier = Modifier.size(17.dp))
+                                            }
+                                            if (lyricsOffsetHalfSteps != 0) {
+                                                Text(
+                                                    text = "Réinit.",
+                                                    fontSize = 12.sp,
+                                                    color = Color.White.copy(alpha = 0.75f),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .clickable { lyricsOffsetHalfSteps = 0 }
+                                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                                )
+                                                Row(
+                                                    modifier = Modifier
+                                                        .height(30.dp)
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(Color.White)
+                                                        .clickable {
+                                                            val toSave = previewOffsetMs
+                                                            lyricsOffsetHalfSteps = 0
+                                                            adjustingLyricsTiming = false
+                                                            onShiftLyrics(track, toSave)
+                                                        }
+                                                        .padding(horizontal = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Enregistrer",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color(0xFF0A0B0D)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

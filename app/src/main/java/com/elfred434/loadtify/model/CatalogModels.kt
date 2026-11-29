@@ -221,13 +221,57 @@ data class LrcLine(
     val text: String
 )
 
+data class LyricsCandidate(
+    val id: String,
+    val provider: String,
+    val trackName: String,
+    val artistName: String,
+    val albumName: String = "",
+    val durationSec: Int = 0,
+    val syncedLyrics: String = "",
+    val plainLyrics: String = ""
+) {
+    val isSynced: Boolean get() = syncedLyrics.isNotBlank()
+
+    val previewSnippet: String
+        get() {
+            val lines = if (syncedLyrics.isNotBlank()) {
+                LrcParser.parse(syncedLyrics).map { it.text }.filter { it.isNotBlank() }
+            } else {
+                plainLyrics.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+            }
+            return lines.take(3).joinToString("\n")
+        }
+}
+
+data class LyricTrackMatch(
+    val track: ResolvedTrack,
+    val matchedSnippet: String,
+    val matchedTimestampMs: Long? = null,
+    val syncedLyrics: String = "",
+    val plainLyrics: String = "",
+    val isLocalLibraryMatch: Boolean = false,
+    val exactLyricVerified: Boolean = false
+)
+
+data class MissingLyricsScanState(
+    val isScanning: Boolean = false,
+    val processed: Int = 0,
+    val total: Int = 0,
+    val added: Int = 0,
+    val notFound: Int = 0,
+    val currentTitle: String = ""
+)
+
 object LrcParser {
     private val LINE_TAG_REGEX = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
+    private val HEADER_TAG_REGEX = Regex("""^\s*\[[a-zA-Z#]+:[^\]]*]\s*$""")
 
     fun parse(lrcText: String?): List<LrcLine> {
         if (lrcText.isNullOrBlank()) return emptyList()
         val result = mutableListOf<LrcLine>()
         for (rawLine in lrcText.lineSequence()) {
+            if (HEADER_TAG_REGEX.matches(rawLine)) continue
             val matches = LINE_TAG_REGEX.findAll(rawLine).toList()
             if (matches.isEmpty()) continue
             val lyricBody = rawLine.substring(matches.last().range.last + 1).trim()
@@ -246,6 +290,118 @@ object LrcParser {
             }
         }
         return result.sortedBy { it.timeMs }
+    }
+
+    fun stripTimestamps(lrcText: String?): String {
+        if (lrcText.isNullOrBlank()) return ""
+        return lrcText.lineSequence()
+            .filterNot { HEADER_TAG_REGEX.matches(it) }
+            .map { LINE_TAG_REGEX.replace(it, "").trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+    }
+
+    /**
+     * Port of Downtify's `shift_track_lyrics`: shifts every LRC timestamp by `offsetMs`
+     * (clamped at 0 ms) and formats back as clean `[mm:ss.cc] text`.
+     */
+    fun shiftTimestamps(lrcText: String, offsetMs: Long): String {
+        val parsed = parse(lrcText)
+        if (parsed.isEmpty()) return lrcText
+        return parsed.joinToString("\n") { line ->
+            val shifted = (line.timeMs + offsetMs).coerceAtLeast(0L)
+            val mins = shifted / 60_000L
+            val secs = (shifted % 60_000L) / 1_000L
+            val centis = (shifted % 1_000L) / 10L
+            String.format(java.util.Locale.US, "[%02d:%02d.%02d] %s", mins, secs, centis, line.text)
+        }
+    }
+
+    /**
+     * Finds the best 2-line excerpt (and timestamp if synced) matching `query` inside a song's lyrics.
+     */
+    fun extractMatchingExcerpt(
+        syncedLyrics: String,
+        plainLyrics: String,
+        query: String
+    ): Pair<String, Long?>? {
+        val normQuery = ReleaseClassifier.normalizeKey(query)
+        if (normQuery.isBlank()) return null
+        val queryTokens = normQuery.split(" ").filter { it.length >= 2 }
+
+        val syncedLines = parse(syncedLyrics).filter { it.text.isNotBlank() }
+        if (syncedLines.isNotEmpty()) {
+            var bestIdx = -1
+            var bestScore = 0
+            for (i in syncedLines.indices) {
+                val windowText = buildString {
+                    append(syncedLines[i].text)
+                    if (i + 1 < syncedLines.size) {
+                        append(" ")
+                        append(syncedLines[i + 1].text)
+                    }
+                }
+                val normWindow = ReleaseClassifier.normalizeKey(windowText)
+                val score = when {
+                    normWindow.contains(normQuery) -> 1000
+                    queryTokens.isNotEmpty() -> {
+                        val hitCount = queryTokens.count { tok -> normWindow.contains(tok) }
+                        if (hitCount * 2 >= queryTokens.size && hitCount >= 2) hitCount * 10 else 0
+                    }
+                    else -> 0
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestIdx = i
+                    if (score >= 1000) break
+                }
+            }
+            if (bestIdx >= 0) {
+                val excerpt = buildList {
+                    add(syncedLines[bestIdx].text)
+                    if (bestIdx + 1 < syncedLines.size) add(syncedLines[bestIdx + 1].text)
+                }.joinToString(" / ")
+                return excerpt to syncedLines[bestIdx].timeMs
+            }
+        }
+
+        val plainLines = plainLyrics.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.toList()
+        if (plainLines.isNotEmpty()) {
+            var bestIdx = -1
+            var bestScore = 0
+            for (i in plainLines.indices) {
+                val windowText = buildString {
+                    append(plainLines[i])
+                    if (i + 1 < plainLines.size) {
+                        append(" ")
+                        append(plainLines[i + 1])
+                    }
+                }
+                val normWindow = ReleaseClassifier.normalizeKey(windowText)
+                val score = when {
+                    normWindow.contains(normQuery) -> 1000
+                    queryTokens.isNotEmpty() -> {
+                        val hitCount = queryTokens.count { tok -> normWindow.contains(tok) }
+                        if (hitCount * 2 >= queryTokens.size && hitCount >= 2) hitCount * 10 else 0
+                    }
+                    else -> 0
+                }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestIdx = i
+                    if (score >= 1000) break
+                }
+            }
+            if (bestIdx >= 0) {
+                val excerpt = buildList {
+                    add(plainLines[bestIdx])
+                    if (bestIdx + 1 < plainLines.size) add(plainLines[bestIdx + 1])
+                }.joinToString(" / ")
+                return excerpt to null
+            }
+        }
+
+        return null
     }
 
     fun activeLineIndex(lines: List<LrcLine>, positionMs: Long): Int {

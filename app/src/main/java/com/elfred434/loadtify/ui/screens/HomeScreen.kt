@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
@@ -96,6 +97,7 @@ fun HomeScreen(
     downloadedKeys: Set<String>,
     playerState: PlayerUiState,
     onSubmitQueryOrLink: (String) -> Unit,
+    onOpenLyricsSearch: (String) -> Unit = {},
     onPlayLibraryTrack: (List<TrackEntity>, Int) -> Unit,
     onDownloadTrack: (ResolvedTrack) -> Unit,
     onPreviewTrack: (ResolvedTrack) -> Unit,
@@ -308,6 +310,39 @@ fun HomeScreen(
                             text = if (isLink) "Récupérer" else "Rechercher",
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    // Quick 1-tap Lyrics Search button right from Home!
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(42.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(NocturneSurface2)
+                            .border(1.dp, NocturneLine3, RoundedCornerShape(12.dp))
+                            .clickable {
+                                val phrase = heroInput.trim().takeUnless { isLink }.orEmpty()
+                                if (phrase.isNotEmpty()) heroInput = ""
+                                onOpenLyricsSearch(phrase)
+                            },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lyrics,
+                            contentDescription = null,
+                            tint = NocturneAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = "Rechercher un titre par ses paroles",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = NocturneText
                         )
                     }
 

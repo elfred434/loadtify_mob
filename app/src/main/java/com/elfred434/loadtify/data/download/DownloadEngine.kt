@@ -440,15 +440,16 @@ class DownloadEngine(
                 )
             }
 
-            // 3. Launch LRCLIB lyrics IN PARALLEL (bounded to 4.5s so it never slows down the download)
+            // 3. Launch multi-provider lyrics IN PARALLEL (LRCLIB + Kugou + NetEase, bounded to 5s)
             val lyricsJob = async(Dispatchers.IO) {
                 if (settings.autoFetchLyrics) {
-                    withTimeoutOrNull(4_500L) {
+                    withTimeoutOrNull(5_000L) {
                         LrcLibClient.fetchLyrics(
                             title = task.title,
                             artist = task.artist,
                             album = task.album,
-                            durationSec = task.durationSec
+                            durationSec = task.durationSec,
+                            syncedOnly = settings.lyricsSyncedOnly
                         )
                     } ?: LyricsPayload()
                 } else LyricsPayload()
@@ -516,6 +517,12 @@ class DownloadEngine(
                 year = resolvedYear,
                 lyrics = lyrics.synced.ifBlank { lyrics.plain }
             )
+            if (lyrics.synced.isNotBlank()) {
+                runCatching {
+                    File(finalFile.parentFile, "${finalFile.nameWithoutExtension}.lrc")
+                        .writeText(lyrics.synced, Charsets.UTF_8)
+                }
+            }
 
             val finalDuration = when {
                 task.durationSec > 0 -> task.durationSec
@@ -933,6 +940,66 @@ class DownloadEngine(
                 inputAudio.copyTo(outputFile, overwrite = true)
             }
         }
+    }
+
+    /**
+     * Saves & embeds newly searched, manually picked, or time-shifted lyrics into a local
+     * library track (`tracks` DB + `.lrc` sidecar + lossless FFmpeg container tag).
+     */
+    suspend fun saveAndEmbedTrackLyrics(
+        track: TrackEntity,
+        synced: String,
+        plain: String
+    ): TrackEntity = withContext(Dispatchers.IO) {
+        val cleanSynced = synced.trim()
+        val cleanPlain = plain.trim()
+        dao.updateLyrics(track.id, cleanSynced, cleanPlain)
+
+        val audioFile = File(track.filePath)
+        if (audioFile.exists()) {
+            val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
+            if (cleanSynced.isNotBlank()) {
+                runCatching { lrcFile.writeText(cleanSynced, Charsets.UTF_8) }
+            }
+
+            val embedText = cleanSynced.ifBlank { cleanPlain }
+            val format = AudioFormat.fromId(track.format)
+            if (embedText.isNotBlank() && format != AudioFormat.OPUS) {
+                runCatching {
+                    ensureInitialized()
+                    val tempOut = File(workDir, "lyr_${track.id}.${format.extension}")
+                    val coverFile = track.coverPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                    val hasCover = coverFile != null && coverFile.exists()
+                    val args = mutableListOf("-y", "-i", audioFile.absolutePath)
+                    if (hasCover) args.addAll(listOf("-i", coverFile!!.absolutePath))
+                    args.addAll(listOf("-map", "0:a:0"))
+                    if (hasCover) {
+                        args.addAll(listOf("-map", "1:v:0", "-c:v", "mjpeg", "-disposition:v:0", "attached_pic"))
+                    }
+                    args.addAll(
+                        listOf(
+                            "-c:a", "copy",
+                            "-metadata", "title=${track.title}",
+                            "-metadata", "artist=${track.artist}",
+                            "-metadata", "album=${track.album}",
+                            "-metadata", "lyrics=$embedText"
+                        )
+                    )
+                    if (format == AudioFormat.MP3) {
+                        args.addAll(listOf("-id3v2_version", "3", "-write_id3v1", "1"))
+                    } else if (format == AudioFormat.M4A) {
+                        args.addAll(listOf("-movflags", "+faststart"))
+                    }
+                    args.add(tempOut.absolutePath)
+                    if (runFfmpegProcess(args) && tempOut.exists() && tempOut.length() > 16_384L) {
+                        tempOut.copyTo(audioFile, overwrite = true)
+                    }
+                    tempOut.delete()
+                }
+            }
+        }
+
+        track.copy(syncedLyrics = cleanSynced, plainLyrics = cleanPlain)
     }
 
     /**
