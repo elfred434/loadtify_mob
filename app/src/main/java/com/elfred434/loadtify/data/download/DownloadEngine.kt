@@ -586,8 +586,7 @@ class DownloadEngine(
         if (validCoverUrl.isBlank() || albumName.isBlank()) {
             val itunes: ReleaseArtworkMatch? = ItunesCoverClient.findTrackRelease(
                 artist = task.artist,
-                title = task.title,
-                albumHint = albumName
+                title = task.title
             )
             if (itunes != null) {
                 if (validCoverUrl.isBlank() && itunes.coverUrl.isNotBlank()) {
@@ -889,8 +888,7 @@ class DownloadEngine(
                 val dz = DeezerApi.findExactTrackRelease(track.artist, track.title)
                 val release = dz ?: ItunesCoverClient.findTrackRelease(
                     artist = track.artist,
-                    title = track.title,
-                    albumHint = ""
+                    title = track.title
                 ) ?: throw IllegalStateException("Aucune pochette single/album trouvée pour « ${track.title} »")
 
                 if (release.coverUrl.isBlank() || ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(release.coverUrl)) {
