@@ -42,6 +42,7 @@ data class YtmAudioMatch(
  */
 object YouTubeMusicClient {
 
+    private const val YTM_BASE = "https://music.youtube.com/youtubei/v1"
     private const val YTM_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
     private const val YTM_BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
     // Standard ytmusicapi `songs` filter protobuf param
