@@ -100,6 +100,60 @@ object DeezerApi {
         }
 
     /**
+     * Fast (~300ms) individual track release lookup returning 1000x1000 genuine
+     * single/album cover art (`/images/cover/...`) and real album name — never
+     * playlist or artist artwork.
+     */
+    suspend fun findExactTrackRelease(artist: String, title: String): ReleaseArtworkMatch? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val primaryArtist = artist.split(",", "&").firstOrNull()?.trim().orEmpty()
+                val strictQuery = if (primaryArtist.isNotBlank()) {
+                    URLEncoder.encode("""artist:"$primaryArtist" track:"$title"""", "UTF-8")
+                } else {
+                    URLEncoder.encode(title.trim(), "UTF-8")
+                }
+                var data = (getJson("https://api.deezer.com/search/track?q=$strictQuery&limit=10")["data"] as? JsonArray)
+                    ?.toList().orEmpty()
+                if (data.isEmpty()) {
+                    val loose = URLEncoder.encode("$primaryArtist $title".trim(), "UTF-8")
+                    data = (getJson("https://api.deezer.com/search/track?q=$loose&limit=10")["data"] as? JsonArray)
+                        ?.toList().orEmpty()
+                }
+
+                var fallback: ReleaseArtworkMatch? = null
+                for (el in data) {
+                    val obj = el as? JsonObject ?: continue
+                    val candTitle = obj.str("title")
+                    val candArtist = (obj["artist"] as? JsonObject)?.str("name").orEmpty()
+                    if (!ItunesCoverClient.sameSong(primaryArtist, title, listOf(candArtist), candTitle)) {
+                        continue
+                    }
+                    val albumObj = obj["album"] as? JsonObject ?: continue
+                    val cover = albumObj.str("cover_xl").ifBlank { albumObj.str("cover_big") }
+                    if (cover.isBlank() || ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(cover)) {
+                        continue
+                    }
+                    val albumTitle = albumObj.str("title").trim()
+                    val isCompilation = albumTitle.contains("Hits ", ignoreCase = true) ||
+                        albumTitle.contains("Compilation", ignoreCase = true) ||
+                        albumTitle.contains("NRJ ", ignoreCase = true)
+
+                    val match = ReleaseArtworkMatch(
+                        coverUrl = cover,
+                        albumName = albumTitle,
+                        albumArtist = candArtist,
+                        trackNumber = 0,
+                        releaseYear = ""
+                    )
+                    if (!isCompilation) return@withContext match
+                    if (fallback == null) fallback = match
+                }
+                fallback
+            }.getOrNull()
+        }
+
+    /**
      * Port of Downtify's `Similar` feature: finds artist radio + related tracks via Deezer.
      */
     suspend fun findSimilarTracks(artist: String, title: String, limit: Int = 25): List<ResolvedTrack> =

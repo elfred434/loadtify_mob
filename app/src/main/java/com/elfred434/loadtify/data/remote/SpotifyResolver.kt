@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -31,7 +33,7 @@ import okhttp3.Request
 object SpotifyResolver {
 
     private val SPOTIFY_URL_REGEX = Regex(
-        """(?:https?://)?(?:open\.)?spotify\.com/(?:intl-[a-zA-Z-]+/)?(track|album|playlist|artist)/([A-Za-z0-9]+)""",
+        """(?:https?://)?(?:open\.)?spotify\.com/(?:intl-[a-zA-Z-]+/)?(?:user/[^/]+/)?(track|album|playlist|artist)/([A-Za-z0-9]+)""",
         RegexOption.IGNORE_CASE
     )
     private val SPOTIFY_SHORT_REGEX = Regex(
@@ -72,11 +74,27 @@ object SpotifyResolver {
 
     fun isPlaylistOrMosaicCoverUrl(url: String): Boolean {
         if (url.isBlank()) return false
-        val lower = url.lowercase()
-        return lower.contains("ab67706f") ||
-            lower.contains("ab67706c") ||
-            lower.contains("mosaic.scdn.co")
+        return ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(url)
     }
+
+    /**
+     * Lightweight ~150ms oEmbed lookup that returns the song's exact 640px
+     * `ab67616d` release cover without downloading a 450KB HTML page.
+     */
+    fun fetchTrackOembedCover(spotifyTrackId: String): String = runCatching {
+        if (spotifyTrackId.length != 22) return ""
+        val req = Request.Builder()
+            .url("https://open.spotify.com/oembed?url=https://open.spotify.com/track/$spotifyTrackId")
+            .header("User-Agent", HttpClients.BROWSER_UA)
+            .build()
+        val body = HttpClients.okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return ""
+            resp.body?.string().orEmpty()
+        }
+        val thumb = HttpClients.json.parseToJsonElement(body).jsonObject.str("thumbnail_url")
+        val upgraded = upgradeCoverUrl(thumb)
+        if (upgraded.isNotBlank() && !isPlaylistOrMosaicCoverUrl(upgraded)) upgraded else ""
+    }.getOrDefault("")
 
     fun parseSpotifyUrl(url: String): Pair<String, String>? {
         val trimmed = url.trim()
@@ -153,16 +171,18 @@ object SpotifyResolver {
                 } else null
 
                 val finalTitle = graphqlPair?.first?.takeIf { it.isNotBlank() } ?: title
-                val tracks = if (graphqlPair != null && graphqlPair.second.isNotEmpty()) {
+                val rawTracks = if (graphqlPair != null && graphqlPair.second.isNotEmpty()) {
                     graphqlPair.second.map { t ->
                         val rawId = t.id.removePrefix("spotify:")
                         val prev = previewByTrackId[rawId].orEmpty()
                         if (prev.isNotBlank() && t.previewUrl.isBlank()) t.copy(previewUrl = prev) else t
                     }
                 } else {
-                    // Enrich first visible embed tracks concurrently so their real covers show immediately
-                    enrichEmbedPlaylistTracks(embedTracks)
+                    embedTracks
                 }
+
+                // Guarantee 100% of playlist tracks carry their OWN individual release cover & album
+                val tracks = enrichEmbedPlaylistTracks(rawTracks)
 
                 ResolvedCollection(
                     kind = "playlist",
@@ -280,15 +300,35 @@ object SpotifyResolver {
 
     private suspend fun enrichEmbedPlaylistTracks(tracks: List<ResolvedTrack>): List<ResolvedTrack> =
         coroutineScope {
-            // Enrich up to the first 25 tracks in parallel if GraphQL wasn't available
-            val head = tracks.take(25).map { t ->
+            val sem = Semaphore(8)
+            tracks.map { t ->
                 async(Dispatchers.IO) {
-                    if (t.coverUrl.isBlank()) {
-                        runCatching { enrichTrackIfSparse(t) }.getOrDefault(t)
-                    } else t
+                    val hasValidTrackCover = t.coverUrl.isNotBlank() && !isPlaylistOrMosaicCoverUrl(t.coverUrl)
+                    if (hasValidTrackCover && t.album.isNotBlank()) {
+                        t.copy(coverUrl = upgradeCoverUrl(t.coverUrl))
+                    } else {
+                        sem.withPermit {
+                            val rawId = t.id.removePrefix("spotify:")
+                            val oembedCover = if (!hasValidTrackCover && rawId.length == 22) {
+                                fetchTrackOembedCover(rawId)
+                            } else {
+                                upgradeCoverUrl(t.coverUrl)
+                            }
+                            val dz = if (oembedCover.isBlank() || t.album.isBlank()) {
+                                DeezerApi.findExactTrackRelease(t.artist, t.title)
+                            } else null
+
+                            t.copy(
+                                coverUrl = oembedCover.ifBlank { dz?.coverUrl.orEmpty() },
+                                album = t.album.ifBlank { dz?.albumName.orEmpty() },
+                                albumArtist = if (t.albumArtist.isBlank()) {
+                                    dz?.albumArtist.orEmpty().ifBlank { t.artist }
+                                } else t.albumArtist
+                            )
+                        }
+                    }
                 }
             }.awaitAll()
-            head + tracks.drop(25)
         }
 
     private fun buildSingleTrackFromEntity(

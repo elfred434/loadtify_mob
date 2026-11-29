@@ -25,28 +25,64 @@ class CoreLogicTest {
             "playlist" to "37i9dQZF1DXcBWIGoYBM5M",
             SpotifyResolver.parseSpotifyUrl("spotify:playlist:37i9dQZF1DXcBWIGoYBM5M")
         )
+        assertEquals(
+            "playlist" to "37i9dQZF1DXcBWIGoYBM5M",
+            SpotifyResolver.parseSpotifyUrl("https://open.spotify.com/user/spotify/playlist/37i9dQZF1DXcBWIGoYBM5M")
+        )
     }
 
     @Test
-    fun upgradesSpotifySmallCoverTo640Px() {
+    fun acceptsOnlyGenuineReleaseCoversAndRejectsEveryPlaylistCoverVariant() {
         val small = "https://i.scdn.co/image/ab67616d000048511234567890abcdef"
         val upgraded = SpotifyResolver.upgradeCoverUrl(small)
         assertEquals("https://i.scdn.co/image/ab67616d0000b2731234567890abcdef", upgraded)
-        assertFalse(SpotifyResolver.isPlaylistOrMosaicCoverUrl(upgraded))
+        assertFalse(ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(upgraded))
+        assertFalse(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
+                "https://cdn-images.dzcdn.net/images/cover/abcdef123456/1000x1000-000000-80-0-0.jpg"
+            )
+        )
+        assertFalse(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
+                "https://lh3.googleusercontent.com/abc=w1000-h1000-l94-rj"
+            )
+        )
+
+        // Reject all playlist, editorial, mosaic, artist, and 16:9 video covers
         assertTrue(
-            SpotifyResolver.isPlaylistOrMosaicCoverUrl(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
                 "https://image-cdn-fa.spotifycdn.com/image/ab67706f00000001e348e0feea8739b7d101c3d2"
             )
         )
         assertTrue(
-            SpotifyResolver.isPlaylistOrMosaicCoverUrl(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
+                "https://pickasso.spotifycdn.com/image/ab67c0de0000deef/dt/v1/img/radio/artist/1Xyo4u8uXC1ZmMpatF05PJ/fr"
+            )
+        )
+        assertTrue(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
+                "https://i.scdn.co/image/ab6761610000e5eb1234567890abcdef12345678"
+            )
+        )
+        assertTrue(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
                 "https://mosaic.scdn.co/640/ab67616d00001e02111111"
+            )
+        )
+        assertTrue(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
+                "https://cdn-images.dzcdn.net/images/playlist/abcdef123456/1000x1000-000000-80-0-0.jpg"
+            )
+        )
+        assertTrue(
+            ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(
+                "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
             )
         )
     }
 
     @Test
-    fun matchesIndividualTrackReleaseAndRejectsUnrelatedCovers() {
+    fun matchesIndividualTrackReleaseAndRejectsUnrelatedOrRemixCovers() {
         assertTrue(
             ItunesCoverClient.sameSong(
                 wantedArtist = "The Weeknd",
@@ -61,6 +97,14 @@ class CoreLogicTest {
                 wantedTitle = "Blinding Lights",
                 candidateArtists = listOf("Random Tribute Band"),
                 candidateTitle = "Blinding Lights (Karaoke)"
+            )
+        )
+        assertFalse(
+            ItunesCoverClient.sameSong(
+                wantedArtist = "The Weeknd",
+                wantedTitle = "Blinding Lights",
+                candidateArtists = listOf("The Weeknd", "Major Lazer"),
+                candidateTitle = "Blinding Lights (Major Lazer Remix)"
             )
         )
     }

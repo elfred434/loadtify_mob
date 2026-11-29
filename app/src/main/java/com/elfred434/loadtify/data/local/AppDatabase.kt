@@ -18,6 +18,9 @@ interface LibraryDao {
     @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks")
+    suspend fun getAllTracks(): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE liked = 1 ORDER BY addedAt DESC")
     fun observeLikedTracks(): Flow<List<TrackEntity>>
 

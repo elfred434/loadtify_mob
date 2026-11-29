@@ -92,7 +92,6 @@ fun LinkScreen(
     onDownloadSingle: (ResolvedTrack) -> Unit,
     onDownloadSelection: (List<ResolvedTrack>) -> Unit,
     onDownloadAllNew: (ResolvedCollection) -> Unit,
-    onDownloadAsAlbum: (ResolvedCollection) -> Unit,
     onAddCollectionToPlaylists: (ResolvedCollection) -> Unit,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit,
@@ -330,34 +329,6 @@ fun LinkScreen(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = NocturneAccent
-                            )
-                        }
-                    }
-
-                    // Secondary: `Télécharger comme un album` (`LinkView.vue` line 86)
-                    if (col.kind == "playlist" && newCount > 0) {
-                        Row(
-                            modifier = Modifier
-                                .height(40.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(NocturneSurface2)
-                                .border(1.dp, NocturneLine3, RoundedCornerShape(50))
-                                .clickable { onDownloadAsAlbum(col) }
-                                .padding(horizontal = 15.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Album,
-                                contentDescription = null,
-                                tint = NocturneText,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Télécharger comme un album",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = NocturneText
                             )
                         }
                     }

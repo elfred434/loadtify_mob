@@ -413,39 +413,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         enqueueTrackList(collection.tracks)
     }
 
-    fun enqueueCollectionAsAlbum(collection: ResolvedCollection) {
-        viewModelScope.launch {
-            val queued = downloadEngine.enqueueCollection(
-                tracks = collection.tracks,
-                asAlbumName = collection.title,
-                asAlbumCoverUrl = collection.coverUrl
-            )
-            if (queued == 0) {
-                _snackbarEvents.emit("Tous les titres sont déjà dans votre bibliothèque")
-            } else {
-                _snackbarEvents.emit("Compilation « ${collection.title} » ($queued titres) ajoutée à la file")
-            }
-        }
-    }
-
     fun addCollectionToPlaylists(collection: ResolvedCollection) {
         viewModelScope.launch {
             val cleanName = collection.title.trim().ifBlank { "Playlist importée" }
             val playlistId = dao.insertPlaylist(PlaylistEntity(name = cleanName))
-            var linkedLocal = 0
-            for (t in collection.tracks) {
-                val existing = dao.findExistingTrack(t.title, t.artist)
-                if (existing != null && File(existing.filePath).exists()) {
-                    dao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = playlistId, trackId = existing.id))
-                    linkedLocal++
-                }
-            }
-            val queued = downloadEngine.enqueueCollection(collection.tracks)
+            val queued = downloadEngine.enqueueCollection(
+                tracks = collection.tracks,
+                targetPlaylistId = playlistId
+            )
             _snackbarEvents.emit(
                 buildString {
                     append("Playlist « $cleanName » créée")
-                    if (linkedLocal > 0) append(" ($linkedLocal liés)")
-                    if (queued > 0) append(" · $queued téléchargement(s) lancé(s)")
+                    if (queued > 0) append(" · $queued titre(s) en téléchargement")
                 }
             )
         }

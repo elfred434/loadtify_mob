@@ -295,7 +295,6 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onDownloadSingle = viewModel::enqueueDownload,
                     onDownloadSelection = viewModel::enqueueTrackList,
                     onDownloadAllNew = viewModel::enqueueCollection,
-                    onDownloadAsAlbum = viewModel::enqueueCollectionAsAlbum,
                     onAddCollectionToPlaylists = viewModel::addCollectionToPlaylists,
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack,

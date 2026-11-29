@@ -127,7 +127,7 @@ fun LibraryScreen(
     onAddTrackToPlaylist: (Long, String) -> Unit,
     onCreateAndAddTrack: (String, String) -> Unit
 ) {
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Albums, 1=Artistes, 2=Playlists, 3=Titres, 4=Favoris
+    var selectedTab by remember { mutableIntStateOf(3) } // 0=Albums, 1=Artistes, 2=Playlists, 3=Titres (default!), 4=Favoris
     var filterQuery by remember { mutableStateOf("") }
     var sortMode by remember { mutableStateOf(LibrarySort.RECENT) }
     var detail by remember { mutableStateOf<LibraryDetail?>(null) }
@@ -173,10 +173,15 @@ fun LibraryScreen(
 
     val albumsGrouped = remember(filteredTracks) {
         filteredTracks
-            .groupBy { it.album.ifBlank { "Single" } }
+            .groupBy { t ->
+                val cleanAlbum = t.album.trim().ifBlank { "${t.title} - Single" }
+                val primaryArtist = t.albumArtist.ifBlank { t.artist }.substringBefore(",").trim().lowercase()
+                cleanAlbum to primaryArtist
+            }
             .entries
-            .map { (album, list) ->
-                Triple(album, list.first().albumArtist.ifBlank { list.first().artist }, list)
+            .map { (key, list) ->
+                val displayArtist = list.first().albumArtist.ifBlank { list.first().artist }
+                Triple(key.first, displayArtist, list)
             }
     }
 

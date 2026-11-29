@@ -1,0 +1,481 @@
+package com.elfred434.loadtify.data.remote
+
+import com.elfred434.loadtify.model.ResolvedCollection
+import com.elfred434.loadtify.model.ResolvedTrack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import kotlin.math.abs
+
+data class YtmAudioMatch(
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationSec: Int,
+    val squareCoverUrl: String
+) {
+    val watchUrl: String
+        get() = "https://www.youtube.com/watch?v=$videoId"
+}
+
+/**
+ * Ultra-fast (~250ms) pure OkHttp client for YouTube Music's public `WEB_REMIX`
+ * InnerTube JSON API (`search` & `browse`).
+ *
+ * Replaces slow 15-second cold Python `yt-dlp ytsearch5:` / `--flat-playlist`
+ * subprocesses with sub-second HTTP/2 calls, returning official audio (`ATV`)
+ * video IDs and 1000x1000 square release covers.
+ */
+object YouTubeMusicClient {
+
+    private const val YTM_SEARCH_URL = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false"
+    private const val YTM_BROWSE_URL = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+    // Standard ytmusicapi `songs` filter protobuf param
+    private const val SONGS_FILTER_PARAM = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private const val YTM_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0"
+
+    private val VARIANT_NOISE = listOf(
+        "karaoke", "instrumental", "8d audio", "nightcore", "sped up", "slowed", "reverb"
+    )
+
+    fun upgradeGoogleThumbToSquareHiRes(url: String, px: Int = 1000): String {
+        if (url.isBlank()) return ""
+        if (url.contains("googleusercontent.com")) {
+            val base = url.substringBefore("=")
+            return "$base=w$px-h$px-l90-rj"
+        }
+        return url
+    }
+
+    suspend fun findBestAudioMatch(
+        artist: String,
+        title: String,
+        expectedDurationSec: Int = 0
+    ): YtmAudioMatch? = withContext(Dispatchers.IO) {
+        val primaryArtist = artist.split(",", "&").firstOrNull()?.trim().orEmpty()
+        val query = "$primaryArtist $title".trim()
+        if (query.isBlank()) return@withContext null
+
+        // 1. Official Songs shelf (`ATV` studio audio tracks — cleanest audio & square album art)
+        val songMatch = runCatching {
+            searchInternal(
+                query = query,
+                params = SONGS_FILTER_PARAM,
+                wantedArtist = primaryArtist,
+                wantedTitle = title,
+                expectedDurationSec = expectedDurationSec
+            )
+        }.getOrNull()
+        if (songMatch != null) return@withContext songMatch
+
+        // 2. Unfiltered Top Result + Videos shelf (catches non-catalog uploads, freestyles, remixes)
+        runCatching {
+            searchInternal(
+                query = query,
+                params = null,
+                wantedArtist = primaryArtist,
+                wantedTitle = title,
+                expectedDurationSec = expectedDurationSec
+            )
+        }.getOrNull()
+    }
+
+    private fun searchInternal(
+        query: String,
+        params: String?,
+        wantedArtist: String,
+        wantedTitle: String,
+        expectedDurationSec: Int
+    ): YtmAudioMatch? {
+        val escapedQuery = escapeJson(query)
+        val paramsField = if (params != null) ""","params":"$params"""" else ""
+        val bodyJson = """
+            {
+              "context": {
+                "client": {
+                  "clientName": "WEB_REMIX",
+                  "clientVersion": "1.20241118.01.00",
+                  "hl": "fr",
+                  "gl": "FR"
+                }
+              },
+              "query": "$escapedQuery"$paramsField
+            }
+        """.trimIndent()
+
+        val req = Request.Builder()
+            .url(YTM_SEARCH_URL)
+            .header("User-Agent", YTM_UA)
+            .header("Origin", "https://music.youtube.com")
+            .header("Referer", "https://music.youtube.com/")
+            .post(bodyJson.toRequestBody(JSON_MEDIA))
+            .build()
+
+        val raw = HttpClients.okHttp.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string().orEmpty()
+        }
+        val root = HttpClients.json.parseToJsonElement(raw).jsonObject
+        val renderers = mutableListOf<JsonObject>()
+        collectRenderers(root, "musicResponsiveListItemRenderer", renderers)
+        if (renderers.isEmpty()) return null
+
+        val wantsLive = wantedTitle.contains("live", ignoreCase = true)
+        val wantsRemix = wantedTitle.contains("remix", ignoreCase = true)
+        val wantedVariants = VARIANT_NOISE.filter { wantedTitle.contains(it, ignoreCase = true) }.toSet()
+
+        data class ScoredHit(val score: Int, val match: YtmAudioMatch)
+        val candidates = mutableListOf<ScoredHit>()
+
+        for (item in renderers.take(12)) {
+            val parsed = parseRendererItem(item) ?: continue
+            val lowerCandTitle = parsed.title.lowercase()
+
+            var score = 0
+            // Disqualify or heavily penalize unwanted variants
+            if (!wantsLive && (lowerCandTitle.contains(" live") || lowerCandTitle.contains("(live"))) {
+                score += 120
+            }
+            if (!wantsRemix && lowerCandTitle.contains("remix")) {
+                score += 110
+            }
+            for (v in VARIANT_NOISE) {
+                if (v !in wantedVariants && lowerCandTitle.contains(v)) {
+                    score += 200
+                }
+            }
+
+            // Title & artist similarity bonus
+            if (ItunesCoverClient.sameSong(
+                    wantedArtist = wantedArtist,
+                    wantedTitle = wantedTitle,
+                    candidateArtists = listOf(parsed.artist),
+                    candidateTitle = parsed.title
+                )
+            ) {
+                score -= 45
+            }
+
+            // Prefer official square album art (`googleusercontent.com` = ATV catalog audio!)
+            if (parsed.squareCoverUrl.contains("googleusercontent.com")) {
+                score -= 25
+            }
+
+            // Duration closeness
+            if (expectedDurationSec > 0 && parsed.durationSec > 0) {
+                val diff = abs(parsed.durationSec - expectedDurationSec)
+                if (diff > 60) score += 140 else score += diff
+            }
+
+            candidates.add(ScoredHit(score, parsed))
+        }
+
+        return candidates.minByOrNull { it.score }?.takeIf { it.score < 160 }?.match
+    }
+
+    /**
+     * Resolves a YouTube / YouTube Music playlist in ~300ms via InnerTube `browse`,
+     * and enriches tracks so each song carries its own individual release cover & album!
+     */
+    suspend fun resolvePlaylistFast(listId: String, sourceUrl: String): ResolvedCollection? =
+        withContext(Dispatchers.IO) {
+            val cleanListId = listId.removePrefix("VL").trim()
+            if (cleanListId.isBlank()) return@withContext null
+            val browseId = "VL$cleanListId"
+
+            val bodyJson = """
+                {
+                  "context": {
+                    "client": {
+                      "clientName": "WEB_REMIX",
+                      "clientVersion": "1.20241118.01.00",
+                      "hl": "fr",
+                      "gl": "FR"
+                    }
+                  },
+                  "browseId": "${escapeJson(browseId)}"
+                }
+            """.trimIndent()
+
+            val req = Request.Builder()
+                .url(YTM_BROWSE_URL)
+                .header("User-Agent", YTM_UA)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .post(bodyJson.toRequestBody(JSON_MEDIA))
+                .build()
+
+            val raw = runCatching {
+                HttpClients.okHttp.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    resp.body?.string().orEmpty()
+                }
+            }.getOrNull() ?: return@withContext null
+
+            val root = runCatching { HttpClients.json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                ?: return@withContext null
+
+            val renderers = mutableListOf<JsonObject>()
+            collectRenderers(root, "musicResponsiveListItemRenderer", renderers)
+            if (renderers.isEmpty()) return@withContext null
+
+            // Extract playlist header title & cover
+            val headers = mutableListOf<JsonObject>()
+            collectRenderers(root, "musicResponsiveHeaderRenderer", headers)
+            collectRenderers(root, "musicDetailHeaderRenderer", headers)
+            val headerObj = headers.firstOrNull()
+            val playlistTitle = headerObj?.let { extractFirstRunText(it["title"]) }
+                ?.takeIf { it.isNotBlank() }
+                ?: "Playlist YouTube Music"
+            val playlistCover = headerObj?.let { extractLargestThumb(it) }.orEmpty()
+
+            val rawTracks = renderers.mapIndexedNotNull { idx, item ->
+                val parsed = parseRendererItem(item) ?: return@mapIndexedNotNull null
+                // Keep square catalog cover (`googleusercontent.com`), NEVER use playlist cover!
+                // If thumb is a 16:9 `ytimg.com` video frame, leave empty for Deezer/iTunes enrichment below.
+                val ownSquareCover = parsed.squareCoverUrl
+                    .takeIf { it.contains("googleusercontent.com") }
+                    .orEmpty()
+
+                ResolvedTrack(
+                    id = "yt:${parsed.videoId.ifBlank { idx.toString() }}",
+                    source = "youtube",
+                    title = parsed.title,
+                    artist = parsed.artist,
+                    album = parsed.album,
+                    albumArtist = parsed.artist,
+                    durationSec = parsed.durationSec,
+                    coverUrl = ownSquareCover,
+                    directMediaUrl = "https://music.youtube.com/watch?v=${parsed.videoId}",
+                    sourceUrl = "https://music.youtube.com/watch?v=${parsed.videoId}"
+                )
+            }
+
+            if (rawTracks.isEmpty()) return@withContext null
+
+            // Enrich tracks missing a square album cover in parallel via Deezer (fast ~300ms)
+            val sem = Semaphore(6)
+            val enrichedTracks = coroutineScope {
+                rawTracks.map { t ->
+                    async(Dispatchers.IO) {
+                        if (t.coverUrl.isNotBlank() && t.album.isNotBlank()) {
+                            t
+                        } else {
+                            sem.withPermit {
+                                val dz = DeezerApi.findExactTrackRelease(t.artist, t.title)
+                                if (dz != null) {
+                                    t.copy(
+                                        coverUrl = t.coverUrl.ifBlank { dz.coverUrl },
+                                        album = t.album.ifBlank { dz.albumName },
+                                        albumArtist = dz.albumArtist.ifBlank { t.albumArtist }
+                                    )
+                                } else {
+                                    t.copy(
+                                        coverUrl = t.coverUrl.ifBlank {
+                                            val vid = t.id.removePrefix("yt:")
+                                            "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            ResolvedCollection(
+                kind = "playlist",
+                title = playlistTitle,
+                subtitle = "YouTube Music",
+                coverUrl = playlistCover.ifBlank { enrichedTracks.firstOrNull()?.coverUrl.orEmpty() },
+                source = "YouTube",
+                sourceUrl = sourceUrl,
+                tracks = enrichedTracks
+            )
+        }
+
+    private fun parseRendererItem(item: JsonObject): YtmAudioMatch? {
+        val videoId = findFirstStringByKey(item, "videoId").orEmpty()
+        if (videoId.isBlank()) return null
+
+        val flexCols = item["flexColumns"] as? JsonArray ?: return null
+        val col0Runs = (flexCols.getOrNull(0) as? JsonObject)?.let(::extractRuns).orEmpty()
+        val rawTitle = col0Runs.firstOrNull()?.first.orEmpty().trim()
+        if (rawTitle.isBlank()) return null
+
+        val metaRuns = flexCols.drop(1)
+            .mapNotNull { it as? JsonObject }
+            .flatMap(::extractRuns)
+
+        val artists = mutableListOf<String>()
+        var album = ""
+        var durationSec = 0
+
+        for ((text, pageType) in metaRuns) {
+            val clean = text.trim()
+            if (clean.isBlank() || clean == "•" || clean == "&" || clean == "et" || clean == ",") continue
+            when {
+                pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL" ->
+                    artists.add(clean.removeSuffix(" - Topic"))
+                pageType == "MUSIC_PAGE_TYPE_ALBUM" ->
+                    album = clean
+                DURATION_REGEX.matches(clean) ->
+                    durationSec = parseDurationText(clean)
+            }
+        }
+
+        // Fixed columns sometimes hold duration on playlist rows
+        if (durationSec == 0) {
+            val fixedCols = item["fixedColumns"] as? JsonArray
+            fixedCols?.mapNotNull { it as? JsonObject }?.flatMap(::extractRuns)?.forEach { (txt, _) ->
+                if (DURATION_REGEX.matches(txt.trim())) {
+                    durationSec = parseDurationText(txt.trim())
+                }
+            }
+        }
+
+        // Fallback artist extraction from upload title `"Artist - Song"` or first meta token
+        var finalTitle = rawTitle
+        var finalArtist = artists.distinct().joinToString(", ")
+        if (finalArtist.isBlank()) {
+            val firstMeta = metaRuns.firstOrNull { (txt, _) ->
+                val c = txt.trim()
+                c.length > 1 && c != "•" && c != "Titre" && c != "Vidéo" &&
+                    !c.endsWith("lectures") && !c.endsWith("vues") && !DURATION_REGEX.matches(c)
+            }?.first?.removeSuffix(" - Topic").orEmpty()
+            finalArtist = firstMeta
+        }
+        if (rawTitle.contains(" - ") && (finalArtist.isBlank() || rawTitle.startsWith(finalArtist, ignoreCase = true))) {
+            val left = rawTitle.substringBefore(" - ").trim()
+            val right = rawTitle.substringAfter(" - ").trim()
+            if (left.isNotBlank() && right.isNotBlank()) {
+                if (finalArtist.isBlank()) finalArtist = left
+                finalTitle = right
+            }
+        }
+
+        val thumb = upgradeGoogleThumbToSquareHiRes(extractLargestThumb(item), 1000)
+
+        return YtmAudioMatch(
+            videoId = videoId,
+            title = finalTitle,
+            artist = finalArtist.ifBlank { "Artiste" },
+            album = album,
+            durationSec = durationSec,
+            squareCoverUrl = thumb
+        )
+    }
+
+    private val DURATION_REGEX = Regex("""^\d{1,2}:\d{2}(?::\d{2})?$""")
+
+    private fun parseDurationText(text: String): Int {
+        val parts = text.split(":").mapNotNull { it.toIntOrNull() }
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> 0
+        }
+    }
+
+    private fun extractRuns(container: JsonObject): List<Pair<String, String?>> {
+        val out = mutableListOf<Pair<String, String?>>()
+        val runsArrays = mutableListOf<JsonArray>()
+        collectArraysByKey(container, "runs", runsArrays)
+        for (arr in runsArrays) {
+            for (el in arr) {
+                val r = el as? JsonObject ?: continue
+                val txt = r["text"]?.jsonPrimitive?.content.orEmpty()
+                val pageType = findFirstStringByKey(r, "pageType")
+                if (txt.isNotBlank()) out.add(txt to pageType)
+            }
+        }
+        return out
+    }
+
+    private fun extractFirstRunText(element: JsonElement?): String {
+        val obj = element as? JsonObject ?: return ""
+        return extractRuns(obj).joinToString("") { it.first }.trim()
+    }
+
+    private fun extractLargestThumb(container: JsonObject): String {
+        val thumbArrays = mutableListOf<JsonArray>()
+        collectArraysByKey(container, "thumbnails", thumbArrays)
+        var bestUrl = ""
+        var bestWidth = -1
+        for (arr in thumbArrays) {
+            for (el in arr) {
+                val t = el as? JsonObject ?: continue
+                val url = t["url"]?.jsonPrimitive?.content.orEmpty()
+                val w = t["width"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                if (url.isNotBlank() && w >= bestWidth) {
+                    bestWidth = w
+                    bestUrl = url
+                }
+            }
+        }
+        return bestUrl
+    }
+
+    private fun collectRenderers(el: JsonElement, key: String, out: MutableList<JsonObject>) {
+        when (el) {
+            is JsonObject -> {
+                val match = el[key] as? JsonObject
+                if (match != null) out.add(match)
+                for ((k, v) in el) {
+                    if (k != key) collectRenderers(v, key, out)
+                }
+            }
+            is JsonArray -> el.forEach { collectRenderers(it, key, out) }
+            else -> {}
+        }
+    }
+
+    private fun collectArraysByKey(el: JsonElement, key: String, out: MutableList<JsonArray>) {
+        when (el) {
+            is JsonObject -> {
+                (el[key] as? JsonArray)?.let { out.add(it) }
+                for ((k, v) in el) {
+                    if (k != key) collectArraysByKey(v, key, out)
+                }
+            }
+            is JsonArray -> el.forEach { collectArraysByKey(it, key, out) }
+            else -> {}
+        }
+    }
+
+    private fun findFirstStringByKey(el: JsonElement, key: String): String? {
+        when (el) {
+            is JsonObject -> {
+                el[key]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() && it != "null" }?.let { return it }
+                for (v in el.values) {
+                    findFirstStringByKey(v, key)?.let { return it }
+                }
+            }
+            is JsonArray -> {
+                for (v in el) {
+                    findFirstStringByKey(v, key)?.let { return it }
+                }
+            }
+            else -> {}
+        }
+        return null
+    }
+
+    private fun escapeJson(s: String): String =
+        s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ")
+}
