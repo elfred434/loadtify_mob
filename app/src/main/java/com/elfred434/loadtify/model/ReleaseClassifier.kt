@@ -132,6 +132,14 @@ object ReleaseClassifier {
         RegexOption.IGNORE_CASE
     )
 
+    fun normalizeKey(raw: String): String {
+        if (raw.isBlank()) return ""
+        val ascii = Normalizer.normalize(raw.trim(), Normalizer.Form.NFKD)
+            .replace(Regex("\\p{M}+"), "")
+            .lowercase()
+        return NON_ALNUM_REGEX.replace(ascii, " ").trim()
+    }
+
     fun canonicalAlbumGroupKey(rawAlbum: String): String {
         val stripped = rawAlbum
             .replace(Regex("""\s*-\s*(?:Single|EP)$""", RegexOption.IGNORE_CASE), "")
@@ -203,9 +211,8 @@ object ReleaseClassifier {
                 val displayArtist = sorted.first().albumArtist.ifBlank { sorted.first().artist }
                 Triple(displayAlbum, displayArtist, sorted)
             }
-            .sortedBy { (albumName, _, list) ->
-                // Sort most recently updated/added albums first
-                -(list.maxOfOrNull { it.addedAt } ?: 0L)
+            .sortedByDescending { (_, _, list) ->
+                list.maxOfOrNull { it.addedAt } ?: 0L
             }
     }
 
