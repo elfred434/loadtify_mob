@@ -121,7 +121,7 @@ jobs:
         with:
           tag_name: ${{ steps.meta.outputs.release_tag }}
           name: Loadtify v${{ steps.meta.outputs.version_name }}
-          token: ${{ secrets.LOADTIFY_RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.GITHUB_TOKEN }}
           files: |
             dist/*.apk
             dist/SHA256SUMS.txt
