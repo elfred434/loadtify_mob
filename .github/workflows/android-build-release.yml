@@ -81,7 +81,9 @@ jobs:
           echo "LOADTIFY_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
 
       - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest --no-daemon
 
       - name: Build Signed Release APKs (Per-ABI + Universal)
         env:
