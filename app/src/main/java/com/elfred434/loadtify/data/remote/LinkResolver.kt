@@ -107,27 +107,40 @@ object LinkResolver {
             } else {
                 val req = YoutubeDLRequest(url).apply {
                     addOption("--no-playlist")
+                    addOption("--dump-json")
                 }
-                val info = YoutubeDL.getInstance().getInfo(req)
-                val cleanArtist = (info.artist ?: info.uploader ?: "Artiste")
+                val resp = YoutubeDL.getInstance().execute(req)
+                val firstJsonLine = resp.out.lineSequence()
+                    .firstOrNull { it.trim().startsWith("{") }
+                    ?: throw IllegalStateException("Métadonnées introuvables pour ce lien")
+                val info = HttpClients.json.parseToJsonElement(firstJsonLine).jsonObject
+
+                val cleanArtist = info.str("artist")
+                    .ifBlank { info.str("channel") }
+                    .ifBlank { info.str("uploader") }
                     .removeSuffix(" - Topic")
                     .trim()
-                val rawTitle = (info.track ?: info.title ?: "Titre Audio").trim()
-                val thumb = info.thumbnail.orEmpty()
+                    .ifBlank { "Artiste" }
+                val rawTitle = info.str("track")
+                    .ifBlank { info.str("title") }
+                    .trim()
+                    .ifBlank { "Titre Audio" }
+                val thumb = info.str("thumbnail")
                 val sourceLabel = if (url.contains("soundcloud", ignoreCase = true)) {
                     "SoundCloud"
                 } else {
                     "YouTube"
                 }
+                val videoId = info.str("id").ifBlank { rawTitle.hashCode().toString() }
                 val track = ResolvedTrack(
-                    id = "${sourceLabel.lowercase()}:${info.id ?: rawTitle.hashCode()}",
+                    id = "${sourceLabel.lowercase()}:$videoId",
                     source = sourceLabel.lowercase(),
                     title = rawTitle,
                     artist = cleanArtist,
-                    album = (info.album ?: rawTitle).trim(),
+                    album = info.str("album").trim().ifBlank { rawTitle },
                     albumArtist = cleanArtist,
-                    durationSec = info.duration,
-                    releaseYear = info.uploadDate?.take(4).orEmpty(),
+                    durationSec = info.int("duration") ?: 0,
+                    releaseYear = info.str("upload_date").take(4),
                     coverUrl = thumb,
                     directMediaUrl = url,
                     sourceUrl = url
