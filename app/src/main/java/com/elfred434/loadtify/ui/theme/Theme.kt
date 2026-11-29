@@ -42,6 +42,7 @@ val BrandDeezer = Color(0xFFA238FF)
 val BrandSoundCloud = Color(0xFFFF7B33)
 
 val DangerRed = Color(0xFFF26D6D)           // --c-danger
+val NocturneDanger = DangerRed
 val WarnAmber = Color(0xFFE8B04B)           // --c-warn
 
 // Backwards-compatible aliases
