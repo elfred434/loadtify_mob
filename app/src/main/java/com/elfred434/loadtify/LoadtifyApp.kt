@@ -6,6 +6,7 @@ import coil.ImageLoaderFactory
 import com.elfred434.loadtify.data.download.DownloadEngine
 import com.elfred434.loadtify.data.local.AppDatabase
 import com.elfred434.loadtify.data.local.SettingsStore
+import com.elfred434.loadtify.data.remote.GeniusClient
 import com.elfred434.loadtify.player.PlayerController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -19,6 +20,9 @@ class AppContainer(app: Application) {
 
     val database: AppDatabase = AppDatabase.get(app)
     val settingsStore: SettingsStore = SettingsStore(app)
+    init {
+        GeniusClient.init(app, settingsStore)
+    }
     val downloadEngine: DownloadEngine = DownloadEngine(app, database, settingsStore)
     val playerController: PlayerController = PlayerController(
         appContext = app,

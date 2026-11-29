@@ -229,7 +229,8 @@ data class LyricsCandidate(
     val albumName: String = "",
     val durationSec: Int = 0,
     val syncedLyrics: String = "",
-    val plainLyrics: String = ""
+    val plainLyrics: String = "",
+    val sourceUrl: String = ""
 ) {
     val isSynced: Boolean get() = syncedLyrics.isNotBlank()
 
@@ -251,7 +252,8 @@ data class LyricTrackMatch(
     val syncedLyrics: String = "",
     val plainLyrics: String = "",
     val isLocalLibraryMatch: Boolean = false,
-    val exactLyricVerified: Boolean = false
+    val exactLyricVerified: Boolean = false,
+    val geniusUrl: String = ""
 )
 
 data class MissingLyricsScanState(

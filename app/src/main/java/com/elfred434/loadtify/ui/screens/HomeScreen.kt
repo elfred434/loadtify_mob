@@ -348,15 +348,15 @@ fun HomeScreen(
 
                     Spacer(Modifier.height(14.dp))
 
-                    // Source Brand Hints (`Spotify`, `YouTube Music`, `Deezer`, `SoundCloud`)
+                    // Source Brand Hints (`Spotify`, `YouTube Music`, `Deezer`, `Genius`)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         BrandHint("spotify", "Spotify")
-                        BrandHint("youtube", "YouTube Music")
+                        BrandHint("youtube", "YouTube")
                         BrandHint("deezer", "Deezer")
-                        BrandHint("soundcloud", "SoundCloud")
+                        BrandHint("genius", "Genius")
                     }
                 }
             }

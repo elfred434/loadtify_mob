@@ -115,8 +115,10 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import com.elfred434.loadtify.data.local.TrackEntity
+import com.elfred434.loadtify.data.remote.GeniusClient
 import com.elfred434.loadtify.model.LrcParser
 import com.elfred434.loadtify.player.PlayerUiState
+import com.elfred434.loadtify.ui.theme.BrandGenius
 import com.elfred434.loadtify.ui.theme.NocturneAccent
 import com.elfred434.loadtify.ui.theme.NocturneBg
 import com.elfred434.loadtify.ui.theme.NocturneButtonGreen
@@ -608,7 +610,7 @@ fun NowPlayingSheet(
                                             )
                                             Spacer(Modifier.height(12.dp))
                                             Text(
-                                                text = "Recherche des paroles (LRCLIB · Kugou · NetEase)…",
+                                                text = "Recherche des paroles (LRCLIB · Genius · Kugou · NetEase)…",
                                                 fontSize = 13.5.sp,
                                                 color = Color.White.copy(alpha = 0.78f),
                                                 textAlign = TextAlign.Center
@@ -680,7 +682,10 @@ fun NowPlayingSheet(
                                     }
                                 }
 
-                                // Top floating lyrics controls (`Chercher / Changer` + `Synchronisation`)
+                                // Top floating lyrics controls (`Genius ↗` + `Chercher / Changer` + `Synchronisation`)
+                                val trackGeniusUrl = remember(track.artist, track.title) {
+                                    GeniusClient.buildDirectGeniusUrl(track.artist, track.title)
+                                }
                                 if (syncedLines.isNotEmpty() || track.plainLyrics.isNotBlank()) {
                                     Row(
                                         modifier = Modifier
@@ -689,6 +694,34 @@ fun NowPlayingSheet(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (trackGeniusUrl.isNotBlank()) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .height(32.dp)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(Color.Black.copy(alpha = 0.45f))
+                                                    .border(0.8.dp, BrandGenius.copy(alpha = 0.45f), RoundedCornerShape(50))
+                                                    .clickable {
+                                                        runCatching { uriHandler.openUri(trackGeniusUrl) }
+                                                    }
+                                                    .padding(horizontal = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Genius",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = BrandGenius
+                                                )
+                                                Spacer(Modifier.width(3.dp))
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ArrowOutward,
+                                                    contentDescription = "Voir sur Genius.com",
+                                                    tint = BrandGenius,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
                                         if (onOpenLyricsPicker != null) {
                                             Row(
                                                 modifier = Modifier

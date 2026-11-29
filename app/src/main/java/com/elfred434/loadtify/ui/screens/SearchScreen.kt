@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.platform.LocalUriHandler
+import com.elfred434.loadtify.ui.theme.BrandGenius
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -209,7 +212,7 @@ fun SearchScreen(
                         letterSpacing = (-0.4).sp
                     )
                     Text(
-                        text = "Saisissez quelques mots d'un refrain ou d'un couplet pour identifier la chanson, l'écouter au passage exact et la télécharger.",
+                        text = "Saisissez quelques mots d'un refrain ou d'un couplet : recherche combinée via Genius.com, LRCLIB et YouTube Music.",
                         fontSize = 13.sp,
                         color = NocturneMuted,
                         lineHeight = 18.sp
@@ -354,7 +357,7 @@ fun SearchScreen(
                             CircularProgressIndicator(color = NocturneAccent)
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = "Analyse des paroles et identification des titres…",
+                                text = "Analyse Genius.com & paroles synchronisées…",
                                 fontSize = 13.sp,
                                 color = NocturneMuted
                             )
@@ -447,6 +450,12 @@ fun SearchScreen(
                         },
                         title = "Cherchez par nom",
                         body = "Tapez un titre, un artiste ou un album dans la barre en haut."
+                    )
+                    SearchTipCard(
+                        badge = { SourceBrandBadge("genius") },
+                        title = "Genius.com intégré",
+                        body = "Retrouvez les paroles structurées Genius ou collez directement un lien genius.com.",
+                        onClick = { onToggleLyricsMode(true) }
                     )
                     SearchTipCard(
                         badge = { SourceBrandBadge("spotify") },
@@ -812,6 +821,7 @@ private fun LyricMatchCard(
     onViewFullLyrics: () -> Unit,
     onDownload: () -> Unit
 ) {
+    val uriHandler = LocalUriHandler.current
     val timeBadge = match.matchedTimestampMs?.let { ms ->
         val totalSec = (ms / 1000L).toInt()
         String.format(Locale.US, "%d:%02d", totalSec / 60, totalSec % 60)
@@ -935,7 +945,7 @@ private fun LyricMatchCard(
                             .background(NocturneSurface2)
                             .border(1.dp, NocturneLine3, RoundedCornerShape(50))
                             .clickable(onClick = onViewFullLyrics)
-                            .padding(horizontal = 12.dp),
+                            .padding(horizontal = 11.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -944,12 +954,41 @@ private fun LyricMatchCard(
                             tint = NocturneText2,
                             modifier = Modifier.size(14.dp)
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text(
                             text = "Paroles",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = NocturneText2
+                        )
+                    }
+                }
+
+                if (match.geniusUrl.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(BrandGenius.copy(alpha = 0.14f))
+                            .border(1.dp, BrandGenius.copy(alpha = 0.40f), RoundedCornerShape(50))
+                            .clickable {
+                                runCatching { uriHandler.openUri(match.geniusUrl) }
+                            }
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Genius",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandGenius
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowOutward,
+                            contentDescription = "Voir sur Genius.com",
+                            tint = BrandGenius,
+                            modifier = Modifier.size(12.dp)
                         )
                     }
                 }

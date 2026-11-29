@@ -35,11 +35,12 @@ val NocturneGlass = Color(0xEB16171B)       // --c-glass (floating miniplayer)
 val NocturneInvert = Color(0xFFECEDEF)      // --c-invert (Now Playing white play circle)
 val NocturneOnInvert = Color(0xFF0B0C0E)    // --c-on-invert
 
-// Source brand tokens from Downtify tokens.css
+// Source brand tokens from Downtify tokens.css + Genius signature yellow
 val BrandSpotify = Color(0xFF1ED760)
 val BrandYouTube = Color(0xFFFF4E45)
 val BrandDeezer = Color(0xFFA238FF)
 val BrandSoundCloud = Color(0xFFFF7B33)
+val BrandGenius = Color(0xFFFFFF64)
 
 val DangerRed = Color(0xFFF26D6D)           // --c-danger
 val NocturneDanger = DangerRed

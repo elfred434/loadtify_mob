@@ -114,6 +114,7 @@ import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.model.ResolvedTrack
 import com.elfred434.loadtify.player.PlayerUiState
 import com.elfred434.loadtify.ui.theme.BrandDeezer
+import com.elfred434.loadtify.ui.theme.BrandGenius
 import com.elfred434.loadtify.ui.theme.BrandSoundCloud
 import com.elfred434.loadtify.ui.theme.BrandSpotify
 import com.elfred434.loadtify.ui.theme.BrandYouTube
@@ -1015,6 +1016,22 @@ fun SourceBrandBadge(kind: String) {
                     cornerRadius = CornerRadius(2f, 2f)
                 )
             }
+        }
+
+        "genius" -> Box(
+            modifier = Modifier
+                .size(15.dp)
+                .clip(RoundedCornerShape(3.5.dp))
+                .background(BrandGenius),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "G",
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFF0A0B0D),
+                lineHeight = 10.sp
+            )
         }
 
         else -> Box(

@@ -539,6 +539,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onSelectFormat = viewModel::setAudioFormat,
                     onToggleAutoLyrics = viewModel::setAutoFetchLyrics,
                     onToggleLyricsSyncedOnly = viewModel::setLyricsSyncedOnly,
+                    onSaveGeniusToken = viewModel::setGeniusAccessToken,
                     onScanMissingLyrics = viewModel::scanAndFetchMissingLyrics,
                     onToggleExportPublicMusic = viewModel::setExportPublicMusic,
                     onUpdateYtDlpEngine = viewModel::updateYtDlpEngine,

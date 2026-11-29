@@ -87,12 +87,21 @@ object LrcLibClient {
         if (netease.synced.isNotBlank()) return@withContext netease
         if (plainFallback == null && !syncedOnly && netease.plain.isNotBlank()) plainFallback = netease
 
-        plainFallback ?: LyricsPayload()
+        if (plainFallback != null) return@withContext plainFallback
+
+        // 4. Genius.com (curated plain lyrics with [Verse] / [Chorus] structure)
+        if (!syncedOnly) {
+            val genius = runCatching { GeniusClient.fetchLyricsForTrack(cleanTitle, primaryArtist) }
+                .getOrDefault(LyricsPayload())
+            if (genius.hasAny) return@withContext genius
+        }
+
+        LyricsPayload()
     }
 
     /**
-     * Interactive multi-provider search returning ranked `LyricsCandidate`s
-     * (`Synchronisées (.LRC)` first, then closest duration) so the user can preview & pick any lyrics!
+     * Interactive 4-provider search (`LRCLIB` + `Genius` + `Kugou` + `NetEase`) returning ranked
+     * `LyricsCandidate`s (`Synchronisées (.LRC)` first, then `Genius`, then closest duration).
      */
     suspend fun searchCandidates(
         rawQuery: String,
@@ -103,25 +112,35 @@ object LrcLibClient {
         val query = rawQuery.trim().ifBlank { "$artistHint $titleHint".trim() }
         if (query.isBlank()) return@withContext emptyList()
 
+        if (GeniusClient.isGeniusUrl(query)) {
+            return@withContext GeniusClient.searchCandidates(query, artistHint, titleHint)
+        }
+
         coroutineScope {
             val lrcDef = async(Dispatchers.IO) { searchLrcLibCandidates(query, artistHint, titleHint) }
+            val geniusDef = async(Dispatchers.IO) { GeniusClient.searchCandidates(query, artistHint, titleHint) }
             val kgDef = async(Dispatchers.IO) { searchKugouCandidates(query, durationSec) }
             val neDef = async(Dispatchers.IO) { searchNetEaseCandidates(query) }
 
-            val all = lrcDef.await() + kgDef.await() + neDef.await()
+            val all = lrcDef.await() + geniusDef.await() + kgDef.await() + neDef.await()
             all
                 .filter { it.syncedLyrics.isNotBlank() || it.plainLyrics.isNotBlank() }
                 .distinctBy {
                     "${it.provider}|${ReleaseClassifier.normalizeKey(it.artistName)}|${ReleaseClassifier.normalizeKey(it.trackName)}|${it.isSynced}|${it.durationSec / 3}"
                 }
                 .sortedWith(
-                    compareBy<LyricsCandidate> { if (it.isSynced) 0 else 1 }
-                        .thenBy { cand ->
-                            if (durationSec > 0 && cand.durationSec > 0) abs(cand.durationSec - durationSec)
-                            else 0
+                    compareBy<LyricsCandidate> {
+                        when {
+                            it.isSynced -> 0
+                            it.provider == "Genius" -> 1
+                            else -> 2
                         }
+                    }.thenBy { cand ->
+                        if (durationSec > 0 && cand.durationSec > 0) abs(cand.durationSec - durationSec)
+                        else 0
+                    }
                 )
-                .take(24)
+                .take(28)
         }
     }
 

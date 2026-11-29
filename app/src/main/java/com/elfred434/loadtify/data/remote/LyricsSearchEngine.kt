@@ -52,7 +52,9 @@ object LyricsSearchEngine {
         val queryHint: String,
         val artistHint: String = "",
         val titleHint: String = "",
-        val fallbackTrack: ResolvedTrack? = null
+        val fallbackTrack: ResolvedTrack? = null,
+        val geniusUrl: String = "",
+        val geniusHighlight: String = ""
     )
 
     suspend fun searchTracksByLyrics(
@@ -65,16 +67,17 @@ object LyricsSearchEngine {
         // 1. Instant matches inside the user's downloaded library
         val localMatches = findLocalLibraryLyricMatches(phrase, localLibraryTracks)
 
-        // 2. Online discovery across YouTube Lyric Index + YouTube Music Songs
+        // 2. Online discovery across Genius.com + YouTube Lyric Index + YouTube Music Songs
         val seeds = coroutineScope {
+            val geniusDef = async(Dispatchers.IO) { queryGeniusLyricSeeds(phrase) }
             val ytWebExactDef = async(Dispatchers.IO) { queryYoutubeWebLyricSeeds("\"$phrase\" lyrics") }
             val ytWebLooseDef = async(Dispatchers.IO) { queryYoutubeWebLyricSeeds("$phrase paroles lyrics") }
             val ytmSongsDef = async(Dispatchers.IO) { queryYoutubeMusicSongSeeds(phrase) }
 
-            val combined = ytWebExactDef.await() + ytWebLooseDef.await() + ytmSongsDef.await()
+            val combined = geniusDef.await() + ytWebExactDef.await() + ytWebLooseDef.await() + ytmSongsDef.await()
             combined
                 .distinctBy { ReleaseClassifier.normalizeKey(it.queryHint) }
-                .take(8)
+                .take(10)
         }
 
         val sem = Semaphore(5)
@@ -135,7 +138,8 @@ object LyricsSearchEngine {
                     syncedLyrics = t.syncedLyrics,
                     plainLyrics = t.plainLyrics,
                     isLocalLibraryMatch = true,
-                    exactLyricVerified = true
+                    exactLyricVerified = true,
+                    geniusUrl = GeniusClient.buildDirectGeniusUrl(t.artist, t.title)
                 )
             )
         }
@@ -188,26 +192,43 @@ object LyricsSearchEngine {
         }.getOrDefault(baseTrack)
 
         val lyrics = runCatching {
-            LrcLibClient.fetchLyrics(
+            val baseLyrics = LrcLibClient.fetchLyrics(
                 title = enrichedTrack.title,
                 artist = enrichedTrack.artist,
                 album = enrichedTrack.album,
                 durationSec = enrichedTrack.durationSec
             )
+            if (baseLyrics.hasAny) {
+                baseLyrics
+            } else if (seed.geniusUrl.isNotBlank()) {
+                val gPlain = GeniusClient.fetchLyricsFromSongUrl(seed.geniusUrl)
+                if (gPlain.isNotBlank()) LyricsPayload(plain = gPlain, provider = "Genius")
+                else baseLyrics
+            } else {
+                baseLyrics
+            }
         }.getOrDefault(LyricsPayload())
 
         val excerptPair = if (lyrics.hasAny) {
             LrcParser.extractMatchingExcerpt(lyrics.synced, lyrics.plain, phrase)
         } else null
 
-        val fallbackPreview = if (excerptPair == null && lyrics.hasAny) {
-            val firstLines = if (lyrics.synced.isNotBlank()) {
-                LrcParser.parse(lyrics.synced).map { it.text }.filter { it.isNotBlank() }.take(2)
-            } else {
-                lyrics.plain.lineSequence().map { it.trim() }.filter { it.isNotBlank() }.take(2).toList()
+        val fallbackPreview = when {
+            seed.geniusHighlight.isNotBlank() -> seed.geniusHighlight
+            excerptPair == null && lyrics.hasAny -> {
+                val firstLines = if (lyrics.synced.isNotBlank()) {
+                    LrcParser.parse(lyrics.synced).map { it.text }.filter { it.isNotBlank() }.take(2)
+                } else {
+                    lyrics.plain.lineSequence().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("[") }.take(2).toList()
+                }
+                firstLines.joinToString(" / ")
             }
-            firstLines.joinToString(" / ")
-        } else ""
+            else -> ""
+        }
+
+        val resolvedGeniusUrl = seed.geniusUrl.ifBlank {
+            GeniusClient.buildDirectGeniusUrl(enrichedTrack.artist, enrichedTrack.title)
+        }
 
         return LyricTrackMatch(
             track = enrichedTrack,
@@ -216,9 +237,32 @@ object LyricsSearchEngine {
             syncedLyrics = lyrics.synced,
             plainLyrics = lyrics.plain,
             isLocalLibraryMatch = false,
-            exactLyricVerified = excerptPair != null
+            exactLyricVerified = excerptPair != null || seed.geniusHighlight.isNotBlank(),
+            geniusUrl = resolvedGeniusUrl
         )
     }
+
+    private suspend fun queryGeniusLyricSeeds(phrase: String): List<RawSongSeed> = runCatching {
+        val hits = GeniusClient.searchSongsAndLyrics(phrase, lyricPhraseMode = true, limit = 6)
+        hits.filter { !it.instrumental }.take(5).map { hit ->
+            RawSongSeed(
+                queryHint = "${hit.artist} ${hit.title}".trim(),
+                artistHint = hit.artist,
+                titleHint = hit.title,
+                fallbackTrack = ResolvedTrack(
+                    id = "genius:${hit.id}",
+                    source = "genius",
+                    title = hit.title,
+                    artist = hit.artist.ifBlank { "Artiste" },
+                    album = hit.album,
+                    coverUrl = hit.coverUrl,
+                    sourceUrl = hit.url
+                ),
+                geniusUrl = hit.url,
+                geniusHighlight = hit.highlightedSnippet
+            )
+        }
+    }.getOrDefault(emptyList())
 
     private fun queryYoutubeWebLyricSeeds(query: String): List<RawSongSeed> = runCatching {
         val escaped = query.replace("\\", "\\\\").replace("\"", "\\\"")

@@ -57,6 +57,7 @@ object LinkResolver {
         val url = extractUrlOrNull(input) ?: return false
         return SpotifyResolver.isSpotifyUrl(url) ||
             DeezerApi.isDeezerUrl(url) ||
+            GeniusClient.isGeniusUrl(url) ||
             DIRECT_MEDIA_HOST_REGEX.matches(url)
     }
 
@@ -71,6 +72,7 @@ object LinkResolver {
         val rawCollection = when {
             SpotifyResolver.isSpotifyUrl(url) -> SpotifyResolver.resolve(url)
             DeezerApi.isDeezerUrl(url) -> DeezerApi.resolveUrl(url)
+            GeniusClient.isGeniusUrl(url) -> resolveGeniusUrl(url)
             DIRECT_MEDIA_HOST_REGEX.matches(url) -> resolveDirectMediaFast(url, cacheDir, ensureYtDlpReady)
             else -> throw IllegalArgumentException("Plateforme non supportée : $url")
         }
@@ -87,6 +89,42 @@ object LinkResolver {
         } else {
             rawCollection
         }
+    }
+
+    private suspend fun resolveGeniusUrl(url: String): ResolvedCollection = withContext(Dispatchers.IO) {
+        val page = GeniusClient.resolveGeniusSongUrl(url)
+        val slugFallback = url.substringAfterLast("/").removeSuffix("-lyrics").replace("-", " ").trim()
+        val query = if (page != null && (page.artist.isNotBlank() || page.title.isNotBlank())) {
+            "${page.artist} ${page.title}".trim()
+        } else {
+            slugFallback
+        }
+        val dzHit = runCatching { DeezerApi.searchTracks(query, limit = 4) }.getOrDefault(emptyList()).firstOrNull()
+        val baseTrack = dzHit ?: ResolvedTrack(
+            id = "genius:${url.hashCode()}",
+            source = "genius",
+            title = page?.title?.ifBlank { slugFallback } ?: slugFallback,
+            artist = page?.artist.orEmpty(),
+            coverUrl = page?.coverUrl.orEmpty(),
+            sourceUrl = url
+        )
+        val enriched = runCatching {
+            AlbumAffiliationResolver.enrichTrackWithParentAlbum(baseTrack)
+        }.getOrDefault(baseTrack)
+
+        ResolvedCollection(
+            kind = "track",
+            title = enriched.title,
+            subtitle = listOfNotNull(
+                enriched.artist.takeIf { it.isNotBlank() },
+                enriched.album.takeIf { it.isNotBlank() }
+            ).joinToString(" · "),
+            coverUrl = enriched.coverUrl.ifBlank { page?.coverUrl.orEmpty() },
+            source = "genius",
+            sourceUrl = url,
+            releaseYear = enriched.releaseYear,
+            tracks = listOf(enriched)
+        )
     }
 
     private suspend fun resolveDirectMediaFast(

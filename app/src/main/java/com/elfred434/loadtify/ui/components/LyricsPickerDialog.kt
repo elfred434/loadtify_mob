@@ -25,10 +25,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.ui.platform.LocalUriHandler
+import com.elfred434.loadtify.ui.theme.BrandGenius
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -86,6 +89,7 @@ fun LyricsPickerBottomSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val uriHandler = LocalUriHandler.current
     var localQuery by remember(targetTrack.id, initialQuery) { mutableStateOf(initialQuery) }
     var expandedId by remember { mutableStateOf<String?>(null) }
 
@@ -155,7 +159,7 @@ fun LyricsPickerBottomSheet(
                 Box(modifier = Modifier.weight(1f)) {
                     if (localQuery.isEmpty()) {
                         Text(
-                            text = "Artiste + titre (ex. Chris Grey Haunted)…",
+                            text = "Artiste + titre ou lien genius.com/…",
                             fontSize = 13.5.sp,
                             color = NocturneFaint,
                             maxLines = 1
@@ -219,7 +223,7 @@ fun LyricsPickerBottomSheet(
                             CircularProgressIndicator(color = NocturneAccent, strokeWidth = 2.5.dp)
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                text = "Interrogation LRCLIB, Kugou & NetEase…",
+                                text = "Interrogation LRCLIB, Genius.com, Kugou & NetEase…",
                                 fontSize = 13.sp,
                                 color = NocturneMuted
                             )
@@ -319,8 +323,12 @@ fun LyricsPickerBottomSheet(
                                     }
                                 }
 
-                                // Badges row (`Synchronisées .LRC` vs `Texte simple` + Provider)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                // Badges row (`Synchronisées .LRC` vs `Texte simple` + Provider + Genius link)
+                                val isGenius = cand.provider.equals("Genius", ignoreCase = true)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
@@ -331,7 +339,7 @@ fun LyricsPickerBottomSheet(
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
                                         Text(
-                                            text = if (cand.isSynced) "Synchronisées (.LRC)" else "Texte simple",
+                                            text = if (cand.isSynced) "Synchronisées (.LRC)" else "Texte structuré",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (cand.isSynced) NocturneAccent else NocturneMuted
@@ -340,15 +348,43 @@ fun LyricsPickerBottomSheet(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(6.dp))
-                                            .background(NocturneSurface2)
+                                            .background(
+                                                if (isGenius) BrandGenius.copy(alpha = 0.18f)
+                                                else NocturneSurface2
+                                            )
                                             .padding(horizontal = 8.dp, vertical = 3.dp)
                                     ) {
                                         Text(
-                                            text = cand.provider,
+                                            text = if (isGenius) "Genius.com" else cand.provider,
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = NocturneText2
+                                            fontWeight = if (isGenius) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isGenius) BrandGenius else NocturneText2
                                         )
+                                    }
+                                    if (cand.sourceUrl.isNotBlank()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(NocturneSurface2)
+                                                .clickable {
+                                                    runCatching { uriHandler.openUri(cand.sourceUrl) }
+                                                }
+                                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Voir page",
+                                                fontSize = 10.5.sp,
+                                                color = NocturneMuted
+                                            )
+                                            Spacer(Modifier.width(2.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowOutward,
+                                                contentDescription = null,
+                                                tint = NocturneMuted,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -388,6 +424,7 @@ fun FullLyricsPreviewSheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val uriHandler = LocalUriHandler.current
     val fullText = remember(match) {
         if (match.plainLyrics.isNotBlank()) match.plainLyrics
         else LrcParser.stripTimestamps(match.syncedLyrics)
@@ -485,6 +522,34 @@ fun FullLyricsPreviewSheet(
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White
+                        )
+                    }
+                }
+                if (match.geniusUrl.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(BrandGenius.copy(alpha = 0.16f))
+                            .border(1.dp, BrandGenius.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .clickable {
+                                runCatching { uriHandler.openUri(match.geniusUrl) }
+                            }
+                            .padding(horizontal = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Genius",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = BrandGenius
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowOutward,
+                            contentDescription = null,
+                            tint = BrandGenius,
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }

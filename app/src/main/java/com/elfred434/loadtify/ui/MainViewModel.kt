@@ -1145,7 +1145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshLyricsForTrack(track: TrackEntity) {
         viewModelScope.launch {
             _isFetchingTrackLyrics.value = true
-            _snackbarEvents.emit("Recherche des paroles (LRCLIB · Kugou · NetEase)…")
+            _snackbarEvents.emit("Recherche des paroles (LRCLIB · Genius · Kugou · NetEase)…")
             val syncedOnly = settingsStore.settingsFlow.first().lyricsSyncedOnly
             val payload = LrcLibClient.fetchLyrics(
                 title = track.title,
@@ -1363,6 +1363,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLyricsSyncedOnly(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setLyricsSyncedOnly(enabled) }
+    }
+
+    fun setGeniusAccessToken(token: String) {
+        viewModelScope.launch {
+            settingsStore.setGeniusAccessToken(token)
+            _snackbarEvents.emit(
+                if (token.trim().isNotEmpty()) "Jeton API Genius.com enregistré"
+                else "Jeton API Genius.com effacé (mode direct actif)"
+            )
+        }
     }
 
     fun setExportPublicMusic(enabled: Boolean) {

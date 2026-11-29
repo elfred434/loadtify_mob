@@ -3,6 +3,7 @@ package com.elfred434.loadtify
 import com.elfred434.loadtify.data.download.DownloadEngine
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.AlbumAffiliationResolver
+import com.elfred434.loadtify.data.remote.GeniusClient
 import com.elfred434.loadtify.data.remote.ItunesCoverClient
 import com.elfred434.loadtify.data.remote.LinkResolver
 import com.elfred434.loadtify.data.remote.LrcLibClient
@@ -490,5 +491,121 @@ class CoreLogicTest {
         assertNotNull(parsedFallbackChannel)
         assertEquals("The Weeknd", parsedFallbackChannel!!.artistHint)
         assertEquals("Blinding Lights", parsedFallbackChannel.titleHint)
+    }
+
+    @Test
+    fun geniusClientExtractsClean2026LyricsParsesSearchAndBuildsSlugs() {
+        // 1. Canonical Genius URL detection & slug builder
+        assertTrue(GeniusClient.isGeniusUrl("https://genius.com/Chris-grey-haunted-lyrics"))
+        assertFalse(GeniusClient.isGeniusUrl("https://genius.com/api/search/multi?q=test"))
+        assertTrue(LinkResolver.looksLikeSupportedLink("Paroles sur Genius : https://genius.com/Chris-grey-haunted-lyrics"))
+
+        assertEquals(
+            "https://genius.com/Chris-grey-haunted-lyrics",
+            GeniusClient.buildDirectGeniusUrl("Chris Grey", "HAUNTED")
+        )
+        assertEquals(
+            "https://genius.com/Stromae-papaoutai-lyrics",
+            GeniusClient.buildDirectGeniusUrl("Stromae", "Papaoutai (Official Video)")
+        )
+
+        // 2. 2025-2026 Genius SSR HTML (`[data-lyrics-container="true"]` with nested `data-exclude-from-selection="true"` bio/header)
+        val geniusHtml = """
+            <html>
+            <head>
+              <meta property="og:title" content="Chris Grey – HAUNTED" />
+              <title>Chris Grey – HAUNTED Lyrics | Genius Lyrics</title>
+            </head>
+            <body>
+              <div id="lyrics-root">
+                <div data-lyrics-container="true" class="Lyrics__Container-sc-1ynbvzw-1 kUgSbL">
+                  <div data-exclude-from-selection="true" class="LyricsHeader__Container-sc-2ca6447a-1">
+                    <div>18 Contributors</div>
+                    <div>Translations · Français</div>
+                    <h1>HAUNTED Lyrics</h1>
+                    <div class="SongBioPreview">“HAUNTED” is a dark pop single by Chris Grey.</div>
+                  </div>
+                  [Verse 1]<br/>
+                  <a href="/3019/Chris-grey-haunted/Chill"><span>Send a chill down to your bones</span></a><br/>
+                  Watch me behind closed doors<br/>
+                  I&#x27;m losing my patience
+                </div>
+                <div class="InreadAd__Container">Ad</div>
+                <div data-lyrics-container="true" class="Lyrics__Container-sc-1ynbvzw-1 kUgSbL">
+                  [Chorus]<br/>
+                  You might also like<br/>
+                  See Chris Grey LiveGet tickets as low as $45<br/>
+                  Now my heart &amp; soul are haunted14Embed
+                </div>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
+
+        val extracted = GeniusClient.extractLyricsFromHtml(geniusHtml)
+        assertFalse(extracted.contains("Contributors"))
+        assertFalse(extracted.contains("SongBioPreview"))
+        assertFalse(extracted.contains("dark pop single"))
+        assertFalse(extracted.contains("You might also like"))
+        assertFalse(extracted.contains("Get tickets"))
+        assertFalse(extracted.endsWith("Embed"))
+        assertTrue(extracted.startsWith("[Verse 1]\nSend a chill down to your bones"))
+        assertTrue(extracted.contains("I'm losing my patience"))
+        assertTrue(extracted.contains("[Chorus]\nNow my heart & soul are haunted"))
+
+        val (artist, title) = GeniusClient.extractArtistAndTitleFromHtml(
+            geniusHtml,
+            "https://genius.com/Chris-grey-haunted-lyrics"
+        )
+        assertEquals("Chris Grey", artist)
+        assertEquals("HAUNTED", title)
+
+        // 3. Genius search JSON parsing (`sections[].hits[]` + `highlights`) & translation noise filtering
+        val sampleSearchJson = """
+            {
+              "meta": { "status": 200 },
+              "response": {
+                "sections": [
+                  {
+                    "type": "lyric",
+                    "hits": [
+                      {
+                        "type": "song",
+                        "highlights": [{ "property": "lyrics", "value": "Send a chill down to your bones\nWatch me behind closed doors" }],
+                        "result": {
+                          "_type": "song",
+                          "id": 991122,
+                          "title": "Chris Grey - HAUNTED (Traduction Française)",
+                          "url": "https://genius.com/Genius-traductions-chris-grey-haunted-traduction-francaise-lyrics",
+                          "primary_artist": { "name": "Genius Traductions" }
+                        }
+                      },
+                      {
+                        "type": "song",
+                        "highlights": [{ "property": "lyrics", "value": "Send a chill down to your bones\nWatch me behind closed doors" }],
+                        "result": {
+                          "_type": "song",
+                          "id": 884411,
+                          "title": "HAUNTED",
+                          "url": "https://genius.com/Chris-grey-haunted-lyrics",
+                          "song_art_image_url": "https://images.genius.com/haunted.jpg",
+                          "primary_artist": { "name": "Chris Grey" }
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val hits = GeniusClient.parseSearchResponse(sampleSearchJson)
+        assertEquals(2, hits.size)
+        assertTrue(hits[1].highlightedSnippet.contains("Send a chill down to your bones"))
+
+        val best = GeniusClient.pickBestSongHit(hits, wantedTitle = "HAUNTED", wantedArtist = "Chris Grey")
+        assertNotNull(best)
+        assertEquals("Chris Grey", best!!.artist)
+        assertEquals("https://genius.com/Chris-grey-haunted-lyrics", best.url)
     }
 }

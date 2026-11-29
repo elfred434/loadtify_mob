@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowOutward
 import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Lyrics
@@ -35,10 +38,17 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,9 +58,12 @@ import com.elfred434.loadtify.model.AudioFormat
 import com.elfred434.loadtify.model.MissingLyricsScanState
 import com.elfred434.loadtify.ui.UpdateUiState
 import com.elfred434.loadtify.ui.components.DowntifyLogoMark
+import com.elfred434.loadtify.ui.components.SourceBrandBadge
+import com.elfred434.loadtify.ui.theme.BrandGenius
 import com.elfred434.loadtify.ui.theme.NocturneAccent
 import com.elfred434.loadtify.ui.theme.NocturneBg
 import com.elfred434.loadtify.ui.theme.NocturneButtonGreen
+import com.elfred434.loadtify.ui.theme.NocturneFaint
 import com.elfred434.loadtify.ui.theme.NocturneLine2
 import com.elfred434.loadtify.ui.theme.NocturneLine3
 import com.elfred434.loadtify.ui.theme.NocturneMuted
@@ -70,6 +83,7 @@ fun SettingsScreen(
     onSelectFormat: (AudioFormat) -> Unit,
     onToggleAutoLyrics: (Boolean) -> Unit,
     onToggleLyricsSyncedOnly: (Boolean) -> Unit = {},
+    onSaveGeniusToken: (String) -> Unit = {},
     onScanMissingLyrics: () -> Unit = {},
     onToggleExportPublicMusic: (Boolean) -> Unit,
     onUpdateYtDlpEngine: () -> Unit,
@@ -77,6 +91,10 @@ fun SettingsScreen(
     onInstallUpdate: () -> Unit
 ) {
     val availableRelease = updateState.availableRelease
+    val uriHandler = LocalUriHandler.current
+    var geniusTokenInput by remember(settings.geniusAccessToken) {
+        mutableStateOf(settings.geniusAccessToken)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -289,7 +307,7 @@ fun SettingsScreen(
                             color = NocturneText
                         )
                         Text(
-                            "Recherche les paroles via LRCLIB, Kugou et NetEase et crée le fichier .lrc.",
+                            "Recherche les paroles via LRCLIB, Genius.com, Kugou et NetEase.",
                             fontSize = 12.sp,
                             color = NocturneMuted
                         )
@@ -421,6 +439,106 @@ fun SettingsScreen(
                                 color = Color.White
                             )
                         }
+                    }
+                }
+
+                HorizontalDivider(color = NocturneLine2)
+
+                // Genius.com Status & Optional Client Access Token (`api.genius.com`)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SourceBrandBadge("genius")
+                        Spacer(Modifier.width(9.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Genius.com (actif sans clé)",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                color = NocturneText
+                            )
+                            Text(
+                                text = "Jeton API Genius optionnel pour interroger api.genius.com en priorité.",
+                                fontSize = 12.sp,
+                                color = NocturneMuted
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(NocturneSurface2)
+                                .border(1.dp, NocturneLine3, RoundedCornerShape(9.dp))
+                                .padding(horizontal = 11.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (geniusTokenInput.isEmpty()) {
+                                Text(
+                                    text = "Client Access Token Genius (facultatif)…",
+                                    fontSize = 12.5.sp,
+                                    color = NocturneFaint,
+                                    maxLines = 1
+                                )
+                            }
+                            BasicTextField(
+                                value = geniusTokenInput,
+                                onValueChange = { geniusTokenInput = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = NocturneText, fontSize = 12.5.sp),
+                                cursorBrush = SolidColor(BrandGenius),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (geniusTokenInput.trim() != settings.geniusAccessToken) BrandGenius
+                                    else NocturneSurface2
+                                )
+                                .border(1.dp, NocturneLine3, RoundedCornerShape(9.dp))
+                                .clickable { onSaveGeniusToken(geniusTokenInput.trim()) }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Enregistrer",
+                                tint = if (geniusTokenInput.trim() != settings.geniusAccessToken) Color(0xFF0A0B0D) else NocturneMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                runCatching { uriHandler.openUri("https://genius.com/api-clients") }
+                            },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Créer un jeton gratuit sur genius.com/api-clients",
+                            fontSize = 11.5.sp,
+                            color = BrandGenius
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowOutward,
+                            contentDescription = null,
+                            tint = BrandGenius,
+                            modifier = Modifier.size(12.dp)
+                        )
                     }
                 }
 
