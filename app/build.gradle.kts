@@ -29,13 +29,27 @@ val rawGeniusSecretToken = (
         ?: System.getenv("GENIUS_ACCESS_TOKEN")?.trim().orEmpty()
 )
 
-val (maskedGeniusTokenB64, geniusMaskKeyB64) = if (rawGeniusSecretToken.isNotEmpty()) {
-    val plainBytes = rawGeniusSecretToken.toByteArray(Charsets.UTF_8)
-    val keyBytes = ByteArray(plainBytes.size).also { SecureRandom().nextBytes(it) }
-    val xored = ByteArray(plainBytes.size) { i -> (plainBytes[i].toInt() xor keyBytes[i].toInt()).toByte() }
-    Base64.getEncoder().encodeToString(xored) to Base64.getEncoder().encodeToString(keyBytes)
+val geniusTokenMaskKeyBytes: ByteArray? = if (rawGeniusSecretToken.isNotEmpty()) {
+    val size = rawGeniusSecretToken.toByteArray(Charsets.UTF_8).size
+    ByteArray(size).also { SecureRandom().nextBytes(it) }
 } else {
-    "" to ""
+    null
+}
+
+val maskedGeniusTokenB64: String = if (geniusTokenMaskKeyBytes != null) {
+    val plainBytes = rawGeniusSecretToken.toByteArray(Charsets.UTF_8)
+    val xored = ByteArray(plainBytes.size) { i ->
+        (plainBytes[i].toInt() xor geniusTokenMaskKeyBytes[i].toInt()).toByte()
+    }
+    Base64.getEncoder().encodeToString(xored)
+} else {
+    ""
+}
+
+val geniusMaskKeyB64: String = if (geniusTokenMaskKeyBytes != null) {
+    Base64.getEncoder().encodeToString(geniusTokenMaskKeyBytes)
+} else {
+    ""
 }
 
 val resolvedVersionCode = providers.gradleProperty("versionCode")
