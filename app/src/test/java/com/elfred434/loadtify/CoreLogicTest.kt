@@ -651,11 +651,11 @@ class CoreLogicTest {
                 artist = "Ninho",
                 album = "Destin",
                 albumArtist = "Ninho",
-                coverUrl = "",
-                coverPath = "",
-                filePath = tempAudio.absolutePath,
-                format = "m4a",
                 durationSec = 175,
+                trackNumber = 3,
+                releaseYear = "2019",
+                format = "m4a",
+                filePath = tempAudio.absolutePath,
                 sourceUrl = "https://open.spotify.com/track/abc123"
             )
             val brokenEntry = TrackEntity(
@@ -664,11 +664,11 @@ class CoreLogicTest {
                 artist = "Artist",
                 album = "",
                 albumArtist = "Artist",
-                coverUrl = "",
-                coverPath = "",
-                filePath = emptyAudio.absolutePath, // 0 bytes!
+                durationSec = 120,
+                trackNumber = 1,
+                releaseYear = "2024",
                 format = "m4a",
-                durationSec = 120
+                filePath = emptyAudio.absolutePath // 0 bytes!
             )
             val lib = listOf(existingNinho, brokenEntry)
 
@@ -708,7 +708,14 @@ class CoreLogicTest {
                 album = "",
                 albumArtist = "Chris Grey",
                 coverUrl = "",
-                durationSec = 182
+                durationSec = 182,
+                trackNumber = 1,
+                releaseYear = "2024",
+                explicit = false,
+                source = "spotify",
+                sourceUrl = "https://open.spotify.com/track/haunted99",
+                directMediaUrl = "",
+                format = "m4a"
             )
             assertTrue(
                 DownloadEngine.isSameSongAsTask(
