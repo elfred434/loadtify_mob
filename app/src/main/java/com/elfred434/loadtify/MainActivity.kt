@@ -37,6 +37,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.elfred434.loadtify.data.local.DownloadStatus
 import com.elfred434.loadtify.data.local.TrackEntity
+import com.elfred434.loadtify.model.ReleaseClassifier
+import com.elfred434.loadtify.model.ResolvedTrack
 import com.elfred434.loadtify.ui.MainViewModel
 import com.elfred434.loadtify.ui.components.AddToPlaylistDialog
 import com.elfred434.loadtify.ui.components.DowntifyBottomNav
@@ -221,9 +223,15 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
 
     var nowPlayingExpanded by remember { mutableStateOf(false) }
     var trackForPlaylistDialog by remember { mutableStateOf<TrackEntity?>(null) }
+    var resolvedTrackForPlaylistDialog by remember { mutableStateOf<ResolvedTrack?>(null) }
 
     val downloadedKeys = remember(allTracks) {
-        allTracks.map { "${it.artist.trim().lowercase()}|${it.title.trim().lowercase()}" }.toSet()
+        buildSet {
+            for (t in allTracks) {
+                add("${t.artist.trim().lowercase()}|${t.title.trim().lowercase()}")
+                add(ReleaseClassifier.canonicalSongMatchKey(t.artist, t.title))
+            }
+        }
     }
 
     val watchedUrlSet = remember(watchedEntries) {
@@ -333,6 +341,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     },
                     onPlayLibraryTrack = { queue, idx -> viewModel.player.playTracks(queue, idx) },
                     onDownloadTrack = viewModel::enqueueDownload,
+                    onAddTrackToPlaylist = { resolvedTrackForPlaylistDialog = it },
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack,
                     onNavigateLibrary = { navigateTo("library") },
@@ -346,6 +355,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     collection = activeCollection,
                     downloadedKeys = downloadedKeys,
                     downloadTasks = downloadTasks,
+                    playlists = playlists,
                     playerState = playerState,
                     isWatched = activeCollection?.sourceUrl?.trim()?.let { watchedUrlSet.contains(it) } == true,
                     onBack = {
@@ -356,6 +366,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onDownloadSelection = viewModel::enqueueSelectionFromActiveCollection,
                     onDownloadAllNew = viewModel::enqueueCollection,
                     onAddCollectionToPlaylists = viewModel::addCollectionToPlaylists,
+                    onAddTrackToAnyPlaylist = { resolvedTrackForPlaylistDialog = it },
                     onToggleWatch = viewModel::toggleWatchForCollection,
                     onPlayMixedQueue = { list, idx, shuffle ->
                         viewModel.player.playMixedQueue(list, idx, shuffle)
@@ -387,6 +398,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onRunRecentSearch = viewModel::executeSearch,
                     onClearRecentSearches = viewModel::clearRecentSearches,
                     onDownloadSingle = viewModel::enqueueDownload,
+                    onAddTrackToPlaylist = { resolvedTrackForPlaylistDialog = it },
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack,
                     onOpenAlbum = viewModel::openAlbumCard,
@@ -458,6 +470,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onSelectMood = viewModel::loadDiscover,
                     onRefresh = { viewModel.loadDiscover("for_you") },
                     onDownloadSingle = viewModel::enqueueDownload,
+                    onAddTrackToPlaylist = { resolvedTrackForPlaylistDialog = it },
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack
                 )
@@ -503,6 +516,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     onOpenAlbum = viewModel::openAlbumCard,
                     onOpenArtist = viewModel::openArtistCard,
                     onOpenPlaylist = viewModel::openPlaylistCard,
+                    onAddTrackToPlaylist = { resolvedTrackForPlaylistDialog = it },
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack
                 )
@@ -525,6 +539,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     },
                     onDownloadSingle = viewModel::enqueueDownload,
                     onDownloadAll = viewModel::enqueueTrackList,
+                    onAddTrackToPlaylist = { resolvedTrackForPlaylistDialog = it },
                     onPreviewTrack = { viewModel.player.togglePreview(it) },
                     onFindSimilar = viewModel::openSimilarForResolvedTrack
                 )
@@ -564,9 +579,23 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
             onRemoveFromQueue = { idx -> viewModel.player.removeFromQueue(idx) },
             onDownloadStreamTrack = viewModel::enqueueDownload,
             onToggleLike = viewModel::toggleLike,
-            onAddToPlaylist = {
-                if (!it.id.startsWith("stream:")) {
-                    trackForPlaylistDialog = it
+            onAddToPlaylist = { track ->
+                if (!track.id.startsWith("stream:")) {
+                    trackForPlaylistDialog = track
+                } else {
+                    resolvedTrackForPlaylistDialog = ResolvedTrack(
+                        title = track.title,
+                        artist = track.artist,
+                        album = track.album,
+                        albumArtist = track.albumArtist,
+                        coverUrl = track.coverUrl,
+                        durationSec = track.durationSec,
+                        trackNumber = track.trackNumber,
+                        releaseYear = track.releaseYear,
+                        explicit = track.explicit,
+                        source = track.source,
+                        sourceUrl = track.sourceUrl
+                    )
                 }
             },
             onShareTrack = ::shareTrackFile,
@@ -601,6 +630,20 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
             },
             onCreateAndAdd = { newName ->
                 viewModel.createPlaylist(newName, initialTrackId = targetTrack.id)
+            }
+        )
+    }
+
+    if (resolvedTrackForPlaylistDialog != null) {
+        val targetResolved = resolvedTrackForPlaylistDialog!!
+        AddToPlaylistDialog(
+            playlists = playlists,
+            onDismiss = { resolvedTrackForPlaylistDialog = null },
+            onSelectPlaylist = { playlistId ->
+                viewModel.addOrQueueResolvedTrackToPlaylist(playlistId, targetResolved)
+            },
+            onCreateAndAdd = { newName ->
+                viewModel.createPlaylistAndAddResolvedTrack(newName, targetResolved)
             }
         )
     }

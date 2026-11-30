@@ -39,7 +39,7 @@ object LrcLibClient {
     private const val LRCLIB_BASE = "https://lrclib.net/api"
     private const val KUGOU_BASE = "https://lyrics.kugou.com"
     private const val NETEASE_BASE = "https://music.163.com/api"
-    private const val USER_AGENT = "Loadtify/2.6 (https://github.com/elfred434/loadtify_mob)"
+    private const val USER_AGENT = "Loadtify/2.7"
 
     private val TITLE_NOISE_REGEX = Regex(
         """\s*[\(\[](?:official|audio|video|lyric|lyrics|paroles|visualizer|hd|hq|remaster|remastered|deluxe|explicit|clean|version|edit|radio edit|feat\.?|ft\.?)[^\)\]]*[\)\]]""",

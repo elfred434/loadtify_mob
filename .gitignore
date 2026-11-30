@@ -13,8 +13,20 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Signing keys (NEVER commit keystores; stored in GitHub Actions Secrets)
+# Signing keys, certificates & API secrets (NEVER commit; stored strictly in GitHub Secrets)
 *.jks
 *.keystore
 *.p12
+*.pfx
+*.pem
+*.key
+*.der
+*.crt
 keystore.properties
+secrets.properties
+.env
+.env.*
+*secret*
+*credentials*
+*clé*
+google-services.json

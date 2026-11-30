@@ -1,4 +1,6 @@
 import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
 
 plugins {
     alias(libs.plugins.android.application)
@@ -8,10 +10,33 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+// Sensitive / deployment-specific identifiers come strictly from GitHub Actions Secrets (`env:`)
 val resolvedAppId = providers.gradleProperty("appId")
     .orElse(providers.environmentVariable("LOADTIFY_APP_ID"))
-    .orElse("com.elfred434.loadtify")
+    .map { it.trim() }
+    .orElse("")
     .get()
+    .ifBlank { "com.loadtify.local" }
+
+val resolvedGithubRepo = providers.gradleProperty("githubRepo")
+    .orElse(providers.environmentVariable("LOADTIFY_GITHUB_REPO"))
+    .map { it.trim() }
+    .orElse("")
+    .get()
+
+val rawGeniusSecretToken = (
+    System.getenv("LOADTIFY_GENIUS_ACCESS_TOKEN")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv("GENIUS_ACCESS_TOKEN")?.trim().orEmpty()
+)
+
+val (maskedGeniusTokenB64, geniusMaskKeyB64) = if (rawGeniusSecretToken.isNotEmpty()) {
+    val plainBytes = rawGeniusSecretToken.toByteArray(Charsets.UTF_8)
+    val keyBytes = ByteArray(plainBytes.size).also { SecureRandom().nextBytes(it) }
+    val xored = ByteArray(plainBytes.size) { i -> (plainBytes[i].toInt() xor keyBytes[i].toInt()).toByte() }
+    Base64.getEncoder().encodeToString(xored) to Base64.getEncoder().encodeToString(keyBytes)
+} else {
+    "" to ""
+}
 
 val resolvedVersionCode = providers.gradleProperty("versionCode")
     .map { it.toIntOrNull() ?: 10000 }
@@ -42,7 +67,9 @@ android {
             useSupportLibrary = true
         }
 
-        buildConfigField("String", "GITHUB_REPO", "\"elfred434/loadtify_mob\"")
+        buildConfigField("String", "GITHUB_REPO", "\"$resolvedGithubRepo\"")
+        buildConfigField("String", "GENIUS_TOKEN_MASKED", "\"$maskedGeniusTokenB64\"")
+        buildConfigField("String", "GENIUS_TOKEN_KEY", "\"$geniusMaskKeyB64\"")
     }
 
     signingConfigs {

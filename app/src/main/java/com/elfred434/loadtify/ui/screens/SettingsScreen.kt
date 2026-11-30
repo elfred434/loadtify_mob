@@ -28,6 +28,11 @@ import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import com.elfred434.loadtify.data.remote.GeniusClient
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -95,6 +100,8 @@ fun SettingsScreen(
     var geniusTokenInput by remember(settings.geniusAccessToken) {
         mutableStateOf(settings.geniusAccessToken)
     }
+    var showGeniusToken by remember { mutableStateOf(false) }
+    val hasGithubGeniusSecret = remember { GeniusClient.hasBuildSecretToken() }
 
     LazyColumn(
         modifier = Modifier
@@ -451,13 +458,17 @@ fun SettingsScreen(
                         Spacer(Modifier.width(9.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Genius.com (actif sans clé)",
+                                text = if (hasGithubGeniusSecret) {
+                                    "Genius.com (Secret GitHub actif)"
+                                } else {
+                                    "Genius.com (actif sans clé)"
+                                },
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                                 color = NocturneText
                             )
                             Text(
-                                text = "Jeton API Genius optionnel pour interroger api.genius.com en priorité.",
+                                text = "Les clés sensibles peuvent être définies dans GitHub Secrets ou masquées ci-dessous.",
                                 fontSize = 12.sp,
                                 color = NocturneMuted
                             )
@@ -469,7 +480,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(38.dp)
@@ -477,24 +488,42 @@ fun SettingsScreen(
                                 .background(NocturneSurface2)
                                 .border(1.dp, NocturneLine3, RoundedCornerShape(9.dp))
                                 .padding(horizontal = 11.dp),
-                            contentAlignment = Alignment.CenterStart
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (geniusTokenInput.isEmpty()) {
-                                Text(
-                                    text = "Client Access Token Genius (facultatif)…",
-                                    fontSize = 12.5.sp,
-                                    color = NocturneFaint,
-                                    maxLines = 1
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (geniusTokenInput.isEmpty()) {
+                                    Text(
+                                        text = if (hasGithubGeniusSecret) "Configuré via GitHub Secrets ••••••••"
+                                        else "Jeton Genius (facultatif, masqué)…",
+                                        fontSize = 12.5.sp,
+                                        color = NocturneFaint,
+                                        maxLines = 1
+                                    )
+                                }
+                                BasicTextField(
+                                    value = geniusTokenInput,
+                                    onValueChange = { geniusTokenInput = it },
+                                    singleLine = true,
+                                    visualTransformation = if (showGeniusToken) {
+                                        VisualTransformation.None
+                                    } else {
+                                        PasswordVisualTransformation()
+                                    },
+                                    textStyle = TextStyle(color = NocturneText, fontSize = 12.5.sp),
+                                    cursorBrush = SolidColor(BrandGenius),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            BasicTextField(
-                                value = geniusTokenInput,
-                                onValueChange = { geniusTokenInput = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = NocturneText, fontSize = 12.5.sp),
-                                cursorBrush = SolidColor(BrandGenius),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            if (geniusTokenInput.isNotEmpty()) {
+                                Icon(
+                                    imageVector = if (showGeniusToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = "Afficher / masquer",
+                                    tint = NocturneMuted,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { showGeniusToken = !showGeniusToken }
+                                )
+                            }
                         }
 
                         Row(
@@ -661,7 +690,7 @@ fun SettingsScreen(
                     DowntifyLogoMark(size = 20.dp)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Loadtify · Design Nocturne Downtify 3.0 · com.elfred434.loadtify",
+                        text = "Loadtify · Design Nocturne Downtify 3.0 · ${BuildConfig.APPLICATION_ID}",
                         fontSize = 11.5.sp,
                         color = NocturneMuted
                     )

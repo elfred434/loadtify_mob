@@ -1,6 +1,7 @@
 package com.elfred434.loadtify
 
 import com.elfred434.loadtify.data.download.DownloadEngine
+import com.elfred434.loadtify.data.local.DownloadTaskEntity
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.remote.AlbumAffiliationResolver
 import com.elfred434.loadtify.data.remote.GeniusClient
@@ -20,9 +21,13 @@ import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedTrack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.util.Base64
 
 class CoreLogicTest {
 
@@ -607,5 +612,136 @@ class CoreLogicTest {
         assertNotNull(best)
         assertEquals("Chris Grey", best!!.artist)
         assertEquals("https://genius.com/Chris-grey-haunted-lyrics", best.url)
+    }
+
+    @Test
+    fun canonicalSongKeyMatchesCrossPlatformVariantsWhileKeepingVersionsDistinct() {
+        // Same song across Spotify / Deezer / YouTube
+        val kSpotify = ReleaseClassifier.canonicalSongMatchKey(
+            artist = "Ninho, Fally Ipupa",
+            title = "À Kinshasa (feat. Fally Ipupa)"
+        )
+        val kYoutube = ReleaseClassifier.canonicalSongMatchKey(
+            artist = "Ninho",
+            title = "A Kinshasa (Clip Officiel)"
+        )
+        assertEquals(kSpotify, kYoutube)
+
+        val kHauntedOriginal = ReleaseClassifier.canonicalSongMatchKey("Chris Grey", "HAUNTED")
+        val kHauntedLyricVideo = ReleaseClassifier.canonicalSongMatchKey("Chris Grey", "Haunted (Official Lyric Video)")
+        assertEquals(kHauntedOriginal, kHauntedLyricVideo)
+
+        // Remixes / Sped Up / Live versions MUST NOT be collapsed into the studio version
+        val kHauntedSpedUp = ReleaseClassifier.canonicalSongMatchKey("Chris Grey", "HAUNTED (Sped Up)")
+        val kHauntedRemix = ReleaseClassifier.canonicalSongMatchKey("Chris Grey", "HAUNTED - Club Remix")
+        assertNotEquals(kHauntedOriginal, kHauntedSpedUp)
+        assertNotEquals(kHauntedOriginal, kHauntedRemix)
+    }
+
+    @Test
+    fun downloadEngineMatchesExistingTrackWithoutRedownloadingAndChecksValidAudioFile() {
+        val tempAudio = File.createTempFile("loadtify_test_track_", ".m4a")
+        tempAudio.writeBytes(byteArrayOf(0x00, 0x01, 0x02, 0x03))
+        val emptyAudio = File.createTempFile("loadtify_empty_track_", ".m4a")
+
+        try {
+            val existingNinho = TrackEntity(
+                id = "track-1",
+                title = "Lettre à une femme",
+                artist = "Ninho",
+                album = "Destin",
+                albumArtist = "Ninho",
+                coverUrl = "",
+                coverPath = "",
+                filePath = tempAudio.absolutePath,
+                format = "m4a",
+                durationSec = 175,
+                sourceUrl = "https://open.spotify.com/track/abc123"
+            )
+            val brokenEntry = TrackEntity(
+                id = "track-broken",
+                title = "Broken Song",
+                artist = "Artist",
+                album = "",
+                albumArtist = "Artist",
+                coverUrl = "",
+                coverPath = "",
+                filePath = emptyAudio.absolutePath, // 0 bytes!
+                format = "m4a",
+                durationSec = 120
+            )
+            val lib = listOf(existingNinho, brokenEntry)
+
+            // 1. Matches cross-platform playlist track with extra YouTube suffix & collaborator
+            val matched = DownloadEngine.matchExistingTrack(
+                libraryTracks = lib,
+                title = "Lettre a une femme (Official Audio)",
+                artist = "Ninho, Invité",
+                requireFileExists = true
+            )
+            assertNotNull(matched)
+            assertEquals("track-1", matched!!.id)
+
+            // 2. Does NOT falsely match a Remix against the studio track
+            val remixMatch = DownloadEngine.matchExistingTrack(
+                libraryTracks = lib,
+                title = "Lettre à une femme (Slowed + Reverb)",
+                artist = "Ninho",
+                requireFileExists = true
+            )
+            assertNull(remixMatch)
+
+            // 3. Rejects 0-byte / missing audio files so broken tracks CAN be re-downloaded
+            val brokenMatch = DownloadEngine.matchExistingTrack(
+                libraryTracks = lib,
+                title = "Broken Song",
+                artist = "Artist",
+                requireFileExists = true
+            )
+            assertNull(brokenMatch)
+
+            // 4. Detects in-flight duplicate tasks across playlists
+            val inFlightTask = DownloadTaskEntity(
+                taskId = "task-99",
+                title = "HAUNTED",
+                artist = "Chris Grey",
+                album = "",
+                albumArtist = "Chris Grey",
+                coverUrl = "",
+                durationSec = 182
+            )
+            assertTrue(
+                DownloadEngine.isSameSongAsTask(
+                    task = inFlightTask,
+                    title = "Haunted (Official Video)",
+                    artist = "Chris Grey"
+                )
+            )
+            assertFalse(
+                DownloadEngine.isSameSongAsTask(
+                    task = inFlightTask,
+                    title = "HAUNTED (Acoustic)",
+                    artist = "Chris Grey"
+                )
+            )
+        } finally {
+            tempAudio.delete()
+            emptyAudio.delete()
+        }
+    }
+
+    @Test
+    fun geniusClientUnmasksBuildTimeSecretTokenCleanly() {
+        val rawSecret = "genius_secret_test_value_12345"
+        val rawBytes = rawSecret.toByteArray(Charsets.UTF_8)
+        val keyBytes = ByteArray(rawBytes.size) { idx -> ((idx * 31 + 17) and 0xFF).toByte() }
+        val maskedBytes = ByteArray(rawBytes.size) { idx -> (rawBytes[idx].toInt() xor keyBytes[idx].toInt()).toByte() }
+
+        val maskedB64 = Base64.getEncoder().encodeToString(maskedBytes)
+        val keyB64 = Base64.getEncoder().encodeToString(keyBytes)
+
+        assertEquals(rawSecret, GeniusClient.unmaskBuildSecretToken(maskedB64, keyB64))
+        assertEquals("", GeniusClient.unmaskBuildSecretToken("", ""))
+        assertEquals("", GeniusClient.unmaskBuildSecretToken(maskedB64, "AAAA"))
     }
 }

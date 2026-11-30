@@ -100,6 +100,7 @@ fun HomeScreen(
     onOpenLyricsSearch: (String) -> Unit = {},
     onPlayLibraryTrack: (List<TrackEntity>, Int) -> Unit,
     onDownloadTrack: (ResolvedTrack) -> Unit,
+    onAddTrackToPlaylist: ((ResolvedTrack) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit,
     onNavigateLibrary: () -> Unit,
@@ -720,13 +721,15 @@ fun HomeScreen(
 
             items(chartTracks.take(10), key = { "${it.id}_${it.title}" }) { track ->
                 val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
+                val canonKey = ReleaseClassifier.canonicalSongMatchKey(track.artist, track.title)
                 ResolvedTrackRow(
                     track = track,
-                    isDownloaded = downloadedKeys.contains(key),
-                    activeTask = taskByKey[key],
+                    isDownloaded = ReleaseClassifier.isTrackInKeySet(track.artist, track.title, downloadedKeys),
+                    activeTask = taskByKey[key] ?: taskByKey[canonKey],
                     isPreviewPlaying = playerState.previewTrack?.id == track.id && playerState.isPlaying,
                     onPreviewToggle = { onPreviewTrack(track) },
                     onFindSimilar = onFindSimilar,
+                    onAddExistingToPlaylist = onAddTrackToPlaylist?.let { cb -> { cb(track) } },
                     onDownload = { onDownloadTrack(track) }
                 )
             }

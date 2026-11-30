@@ -1,62 +1,37 @@
-# Loadtify Mobile (`com.elfred434.loadtify`)
+# Loadtify Mobile
 
-Application Android native **100 % autonome (sans serveur)** inspirée de [Downtify](https://github.com/henriquesebastiao/downtify) : collez un lien **Spotify, Deezer, YouTube, YouTube Music ou SoundCloud** (ou recherchez directement un titre) pour télécharger l'audio converti avec sa pochette haute résolution, ses tags complets et ses paroles synchronisées `.lrc`, puis écoutez hors-ligne dans le lecteur intégré.
-
-**Aucun compte Spotify, aucun abonnement Premium et aucune clé API ne sont requis.**
+Application Android native **100 % autonome (sans serveur)** inspirée de [Downtify](https://github.com/henriquesebastiao/downtify) : collez un lien **Spotify, Deezer, YouTube, YouTube Music, SoundCloud ou Genius.com** (ou recherchez par titre / par paroles) pour écouter en streaming ou télécharger l'audio converti avec sa pochette individuelle haute résolution, son véritable album d'origine et ses paroles synchronisées `.lrc`.
 
 ---
 
 ## Fonctionnalités principales
 
-- **Résolution multi-plateformes sans clé API** :
-  - **Spotify** (`open.spotify.com/embed` + OpenGraph) : titres, albums, playlists et artistes avec pochettes 640 px.
-  - **Deezer** (API publique) : recherche instantanée, tendances mondiales (Charts), aperçu audio 30 s, albums et playlists avec pochettes 1000 px.
-  - **YouTube / YouTube Music / SoundCloud** : vidéos individuelles et playlists complètes.
-  - **Partage Android (`ACTION_SEND`)** : depuis Spotify, Deezer ou YouTube, appuyez sur **Partager → Loadtify** pour lancer directement l'analyse.
-- **Moteur d'extraction embarqué sur l'appareil** :
-  - Intègre `yt-dlp` + `ffmpeg` + `QuickJS` directement dans l'APK (`youtubedl-android`), avec algorithme de correspondance par durée et pénalisation des versions *live/karaoké*.
+- **Résolution multi-plateformes & Affiliation d'album** :
+  - **Spotify, Deezer, YouTube / YouTube Music, SoundCloud & Genius.com** : titres, albums, playlists et artistes avec vraies pochettes individuelles 1000×1000.
+  - **Classement automatique d'album (`AlbumAffiliationResolver`)** : identifie le véritable album studio parent de chaque titre sans jamais confondre singles, albums et playlists.
+  - **Zéro retéléchargement** : tout titre déjà présent dans la bibliothèque est directement rattaché à la playlist de destination sans être retéléchargé.
+- **Recherche & Paroles complètes (`Genius.com` · `LRCLIB` · `Kugou` · `NetEase`)** :
+  - **Recherche par paroles** : retrouvez une chanson en tapant quelques mots d'un couplet ou refrain, écoutez directement au passage exact et téléchargez en un geste.
+  - **Sélecteur interactif & Synchronisation `.LRC`** : choisissez la version de paroles souhaitée, ajustez le décalage temporel en direct (`±0,5 s`) ou lancez l'analyse groupée des paroles manquantes.
+- **Moteur d'extraction Turbo embarqué** :
+  - `yt-dlp` + `ffmpeg` + `QuickJS` embarqués sur l'appareil (3 téléchargements parallèles).
   - Formats au choix : **M4A (AAC)**, **MP3 (320 kbps)**, **Opus**, **FLAC**.
-  - Intégration automatique des métadonnées, de la pochette carrée et export optionnel vers le dossier public `Music/Loadtify`.
-  - Bouton de mise à jour directe du moteur `yt-dlp` (canal *Nightly*) dans les paramètres sans réinstaller l'APK.
-- **Lecteur hors-ligne natif (Media3 / ExoPlayer)** :
-  - Lecture en arrière-plan, contrôles sur l'écran de verrouillage et écouteurs Bluetooth.
-  - **Paroles synchronisées (Karaoké)** récupérées automatiquement depuis **LRCLIB** avec défilement temps réel.
-  - Favoris, playlists locales personnalisées, recherche instantanée.
-- **Mises à jour intégrées sans conflit de package** :
-  - Vérification automatique des nouvelles versions sur **GitHub Releases**.
-  - Sélection automatique de l'APK correspondant à l'architecture CPU du téléphone (`arm64-v8a`, `armeabi-v7a`, `x86_64` ou `universal`).
-  - Pré-vérification du `packageName`, du `versionCode` monotone et de l'empreinte `SHA-256` du certificat de signature avant lancement de l'installateur Android.
+- **Mises à jour intégrées sans conflit** :
+  - Sélection automatique de l'architecture CPU (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `universal`) et vérification cryptographique de signature avant installation.
 
 ---
 
-## Architecture & Garantie « Zéro Conflit de Package »
+## Gestion des Secrets (GitHub Actions Secrets)
 
-Sur Android, l'erreur *« L'application n'a pas été installée car le package entre en conflit avec un package existant »* survient lorsqu'un build CI utilise une clé debug éphémère, un `FileProvider` générique ou un `versionCode` incohérent. Loadtify élimine ces 4 causes :
+Aucune clé privée, aucun mot de passe, aucun alias de signature et aucun jeton API n'est stocké dans le dépôt. Toute la configuration sensible est injectée exclusivement via **GitHub Settings → Secrets and variables → Actions** :
 
-1. **Identifiant unique dédié** : `com.elfred434.loadtify` (et `.debug` isolé pour le développement local).
-2. **Autorité `FileProvider` dynamique** : `${applicationId}.fileprovider`.
-3. **Numéro de build strictement croissant** : `versionCode = 10000 + GITHUB_RUN_NUMBER`.
-4. **Certificat de signature Release fixe dans GitHub Actions Secrets** :
-   - Empreinte publique `SHA-256` :
-     `B0:7A:9D:D0:C1:B1:32:DA:65:61:70:A5:FE:62:E4:5B:29:9D:C7:EB:67:BD:B4:73:2D:2D:CF:EA:BB:D6:61:04`
-
-### Secrets GitHub Actions configurés
-
-| Secret | Rôle |
+| Nom du Secret GitHub | Usage |
 | :--- | :--- |
-| `LOADTIFY_KEYSTORE_BASE64` | Keystore PKCS12 RSA-2048 encodé en Base64 pour signer tous les APK Release |
-| `LOADTIFY_KEYSTORE_PASSWORD` | Mot de passe du Keystore |
-| `LOADTIFY_KEY_ALIAS` | Alias de la clé de signature (`loadtify_release_key`) |
-| `LOADTIFY_KEY_PASSWORD` | Mot de passe de la clé |
-| `LOADTIFY_APP_ID` | Identifiant de package verrouillé (`com.elfred434.loadtify`) |
-| `LOADTIFY_RELEASE_TOKEN` | Jeton de publication automatique des GitHub Releases |
-
----
-
-## Compilation CI/CD (GitHub Actions)
-
-Chaque `push` sur `main`, chaque tag `v*` ou déclenchement manuel (**Actions → Build & Release Loadtify APK → Run workflow**) :
-1. Exécute les tests unitaires (`./gradlew testDebugUnitTest`).
-2. Compile et signe les APK Release par architecture (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86` et `universal`).
-3. Vérifie cryptographiquement chaque signature avec `apksigner verify`.
-4. Publie automatiquement une **GitHub Release** prête à être téléchargée ou installée depuis l'application (**Paramètres → Mises à jour**).
+| `LOADTIFY_KEYSTORE_BASE64` | Keystore de signature Release encodé en Base64 (décodé en mémoire temporaire isolée puis détruit après signature) |
+| `LOADTIFY_KEYSTORE_PASSWORD` | Mot de passe du Keystore Release |
+| `LOADTIFY_KEY_ALIAS` | Alias privé de la clé de signature |
+| `LOADTIFY_KEY_PASSWORD` | Mot de passe privé de la clé de signature |
+| `LOADTIFY_APP_ID` | Identifiant d'application cible injecté à la compilation |
+| `LOADTIFY_GITHUB_REPO` | Dépôt cible pour le vérificateur de mises à jour |
+| `LOADTIFY_GENIUS_ACCESS_TOKEN` | *(Optionnel)* Jeton Client Access Token Genius.com obfusqué à la compilation |
+| `LOADTIFY_RELEASE_TOKEN` | Jeton de gestion des publications CI |

@@ -66,6 +66,15 @@ import kotlin.math.min
  * - Direct native stream download (`--concurrent-fragments 4`, no `-x` double transcode) + single-pass FFmpeg muxing
  * - Strict per-song cover guarantee: playlist/mosaic/artist covers are NEVER saved on tracks
  */
+data class EnqueueCollectionResult(
+    val queuedNew: Int = 0,
+    val addedExistingToPlaylist: Int = 0,
+    val attachedInFlight: Int = 0,
+    val skippedAlreadyInLibrary: Int = 0
+) {
+    val totalLinkedWithoutDownload: Int get() = addedExistingToPlaylist + attachedInFlight
+}
+
 class DownloadEngine(
     private val appContext: Context,
     private val db: AppDatabase,
@@ -184,12 +193,93 @@ class DownloadEngine(
         }
     }
 
+    /**
+     * Finds an already-downloaded local track matching [title] + [artist] (or exact [sourceUrl])
+     * even when artist credits or title suffixes differ across Spotify, Deezer, and YouTube.
+     */
+    suspend fun findExistingLocalTrack(
+        title: String,
+        artist: String,
+        sourceUrl: String = ""
+    ): TrackEntity? {
+        val exact = dao.findExistingTrack(title.trim(), artist.trim())
+        if (exact != null && isValidAudioFile(exact.filePath)) {
+            return exact
+        }
+        val allValid = dao.getAllTracks().filter { isValidAudioFile(it.filePath) }
+        return matchExistingTrack(
+            libraryTracks = allValid,
+            title = title,
+            artist = artist,
+            sourceUrl = sourceUrl,
+            requireFileExists = false
+        )
+    }
+
+    private suspend fun upgradeExistingTrackAlbumIfNeeded(
+        existing: TrackEntity,
+        track: ResolvedTrack,
+        releaseCategory: String
+    ) {
+        val candidateAlbum = track.album.trim().takeUnless {
+            ReleaseClassifier.isSingleTitleMarker(it) ||
+                (releaseCategory != ReleaseClassifier.CATEGORY_ALBUM &&
+                    ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title))
+        }.orEmpty()
+        if (candidateAlbum.isNotBlank() &&
+            (existing.album.isBlank() || existing.releaseCategory != ReleaseClassifier.CATEGORY_ALBUM)
+        ) {
+            dao.upsertTrack(
+                existing.copy(
+                    album = candidateAlbum,
+                    albumArtist = track.albumArtist.ifBlank { existing.albumArtist.ifBlank { existing.artist } },
+                    trackNumber = if (track.trackNumber > 0) track.trackNumber else existing.trackNumber,
+                    releaseYear = existing.releaseYear.ifBlank { track.releaseYear },
+                    releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
+                )
+            )
+        }
+    }
+
     suspend fun enqueueTrack(
         track: ResolvedTrack,
         overrideFormat: AudioFormat? = null,
         targetPlaylistId: Long? = null,
         releaseCategory: String = ReleaseClassifier.CATEGORY_SINGLE
     ): String {
+        val validPlaylistId = targetPlaylistId?.takeIf { it > 0L }
+
+        // 1. If the song already exists locally, NEVER re-download: add directly to target playlist!
+        val existing = findExistingLocalTrack(
+            title = track.title,
+            artist = track.artist,
+            sourceUrl = track.sourceUrl
+        )
+        if (existing != null) {
+            if (validPlaylistId != null) {
+                dao.addTrackToPlaylist(
+                    PlaylistTrackCrossRef(playlistId = validPlaylistId, trackId = existing.id)
+                )
+            }
+            upgradeExistingTrackAlbumIfNeeded(existing, track, releaseCategory)
+            return "existing:${existing.id}"
+        }
+
+        // 2. If the song is already QUEUED or DOWNLOADING, attach targetPlaylistId instead of duplicating!
+        val activeMatch = dao.getActiveTasks().firstOrNull { active ->
+            isSameSongAsTask(active, track.title, track.artist, track.sourceUrl)
+        }
+        if (activeMatch != null) {
+            if (validPlaylistId != null) {
+                pendingPlaylistLinks
+                    .computeIfAbsent(activeMatch.taskId) { ConcurrentHashMap.newKeySet() }
+                    .add(validPlaylistId)
+                dao.setTaskTargetPlaylistIfUnset(activeMatch.taskId, validPlaylistId)
+            }
+            processQueue()
+            return "inflight:${activeMatch.taskId}"
+        }
+
         val settings = settingsStore.settingsFlow.first()
         val fmt = overrideFormat ?: settings.audioFormat
         val taskId = UUID.randomUUID().toString()
@@ -198,10 +288,10 @@ class DownloadEngine(
             ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(it)
         }.orEmpty()
 
-        if (targetPlaylistId != null) {
+        if (validPlaylistId != null) {
             pendingPlaylistLinks
                 .computeIfAbsent(taskId) { ConcurrentHashMap.newKeySet() }
-                .add(targetPlaylistId)
+                .add(validPlaylistId)
         }
 
         val entity = DownloadTaskEntity(
@@ -223,7 +313,7 @@ class DownloadEngine(
             progress = 0f,
             statusMessage = "En attente…",
             releaseCategory = releaseCategory,
-            targetPlaylistId = targetPlaylistId ?: 0L
+            targetPlaylistId = validPlaylistId ?: 0L
         )
         dao.upsertTask(entity)
         processQueue()
@@ -231,55 +321,77 @@ class DownloadEngine(
     }
 
     /**
-     * Enqueues a list of tracks while strictly preserving each song's individual
-     * release cover & album (never stamping a playlist cover onto tracks) and
-     * recording its category (`playlist`, `album`, or `single`).
+     * Enqueues a list of tracks while:
+     * - NEVER re-downloading songs that already exist locally (instead linking them directly to [targetPlaylistId])
+     * - NEVER duplicating songs already `QUEUED` or `DOWNLOADING` (instead attaching [targetPlaylistId])
+     * - Strictly preserving each song's individual release cover & album.
      */
     suspend fun enqueueCollection(
         tracks: List<ResolvedTrack>,
         targetPlaylistId: Long? = null,
         releaseCategory: String = ReleaseClassifier.CATEGORY_SINGLE
-    ): Int {
-        if (tracks.isEmpty()) return 0
+    ): EnqueueCollectionResult {
+        if (tracks.isEmpty()) return EnqueueCollectionResult()
+        val validPlaylistId = targetPlaylistId?.takeIf { it > 0L }
         val settings = settingsStore.settingsFlow.first()
         val fmt = settings.audioFormat
-        var count = 0
+
+        val validLocalTracks = dao.getAllTracks().filter { isValidAudioFile(it.filePath) }
+        val activeTasks = dao.getActiveTasks().toMutableList()
+
+        var queuedNew = 0
+        var addedExisting = 0
+        var attachedInFlight = 0
+        var skippedAlreadyInLibrary = 0
+
         for (track in tracks) {
-            val existing = dao.findExistingTrack(track.title, track.artist)
-            if (existing != null && File(existing.filePath).exists()) {
-                if (targetPlaylistId != null) {
+            // 1. Check existing local library (canonical key + fuzzy sameSong + sourceUrl)
+            val existing = matchExistingTrack(
+                libraryTracks = validLocalTracks,
+                title = track.title,
+                artist = track.artist,
+                sourceUrl = track.sourceUrl,
+                requireFileExists = false
+            )
+            if (existing != null) {
+                if (validPlaylistId != null) {
                     dao.addTrackToPlaylist(
-                        PlaylistTrackCrossRef(playlistId = targetPlaylistId, trackId = existing.id)
+                        PlaylistTrackCrossRef(playlistId = validPlaylistId, trackId = existing.id)
                     )
+                    addedExisting++
+                } else {
+                    skippedAlreadyInLibrary++
                 }
-                val candidateAlbum = track.album.trim().takeUnless {
-                    ReleaseClassifier.isSingleTitleMarker(it) ||
-                        (releaseCategory != ReleaseClassifier.CATEGORY_ALBUM &&
-                            ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title))
-                }.orEmpty()
-                if (candidateAlbum.isNotBlank() &&
-                    (existing.album.isBlank() || existing.releaseCategory != ReleaseClassifier.CATEGORY_ALBUM)
-                ) {
-                    dao.upsertTrack(
-                        existing.copy(
-                            album = candidateAlbum,
-                            albumArtist = track.albumArtist.ifBlank { existing.albumArtist.ifBlank { existing.artist } },
-                            trackNumber = if (track.trackNumber > 0) track.trackNumber else existing.trackNumber,
-                            releaseYear = existing.releaseYear.ifBlank { track.releaseYear },
-                            releaseCategory = ReleaseClassifier.CATEGORY_ALBUM
-                        )
-                    )
+                upgradeExistingTrackAlbumIfNeeded(existing, track, releaseCategory)
+                continue
+            }
+
+            // 2. Check active in-flight tasks (or an identical song earlier in this same playlist)
+            val inFlight = activeTasks.firstOrNull { active ->
+                isSameSongAsTask(active, track.title, track.artist, track.sourceUrl)
+            }
+            if (inFlight != null) {
+                if (validPlaylistId != null) {
+                    pendingPlaylistLinks
+                        .computeIfAbsent(inFlight.taskId) { ConcurrentHashMap.newKeySet() }
+                        .add(validPlaylistId)
+                    dao.setTaskTargetPlaylistIfUnset(inFlight.taskId, validPlaylistId)
+                    attachedInFlight++
+                } else {
+                    skippedAlreadyInLibrary++
                 }
                 continue
             }
+
+            // 3. Genuinely new song -> queue for download
             val cleanCoverUrl = track.coverUrl.takeUnless {
                 ItunesCoverClient.isPlaylistOrNonAlbumCoverUrl(it)
             }.orEmpty()
             val taskId = UUID.randomUUID().toString()
-            if (targetPlaylistId != null) {
+            if (validPlaylistId != null) {
                 pendingPlaylistLinks
                     .computeIfAbsent(taskId) { ConcurrentHashMap.newKeySet() }
-                    .add(targetPlaylistId)
+                    .add(validPlaylistId)
             }
             val entity = DownloadTaskEntity(
                 taskId = taskId,
@@ -300,13 +412,19 @@ class DownloadEngine(
                 progress = 0f,
                 statusMessage = "En attente…",
                 releaseCategory = releaseCategory,
-                targetPlaylistId = targetPlaylistId ?: 0L
+                targetPlaylistId = validPlaylistId ?: 0L
             )
             dao.upsertTask(entity)
-            count++
+            activeTasks.add(entity)
+            queuedNew++
         }
-        if (count > 0) processQueue()
-        return count
+        if (queuedNew > 0) processQueue()
+        return EnqueueCollectionResult(
+            queuedNew = queuedNew,
+            addedExistingToPlaylist = addedExisting,
+            attachedInFlight = attachedInFlight,
+            skippedAlreadyInLibrary = skippedAlreadyInLibrary
+        )
     }
 
     fun cancelTask(taskId: String) {
@@ -404,6 +522,32 @@ class DownloadEngine(
     )
 
     private suspend fun executeTask(task: DownloadTaskEntity) = coroutineScope {
+        // Pre-flight guard: if another worker already finished downloading this song,
+        // attach it straight to all destination playlists instead of re-downloading!
+        val alreadyDownloaded = findExistingLocalTrack(
+            title = task.title,
+            artist = task.artist,
+            sourceUrl = task.sourceUrl
+        )
+        if (alreadyDownloaded != null) {
+            val allPlaylistIds = buildSet {
+                if (task.targetPlaylistId > 0L) add(task.targetPlaylistId)
+                pendingPlaylistLinks.remove(task.taskId)?.let { addAll(it) }
+            }
+            allPlaylistIds.forEach { plId ->
+                dao.addTrackToPlaylist(
+                    PlaylistTrackCrossRef(playlistId = plId, trackId = alreadyDownloaded.id)
+                )
+            }
+            val msg = if (allPlaylistIds.isNotEmpty()) {
+                "Déjà présent · Ajouté à la playlist"
+            } else {
+                "Déjà dans la bibliothèque"
+            }
+            dao.markTaskCompleted(task.taskId, alreadyDownloaded.id, msg)
+            return@coroutineScope
+        }
+
         val taskWorkDir = File(workDir, task.taskId).apply {
             deleteRecursively()
             mkdirs()
@@ -1304,5 +1448,87 @@ class DownloadEngine(
             raw.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_")
                 .replace(Regex("""\s+"""), " ")
                 .trim()
+
+        internal fun isValidAudioFile(path: String): Boolean {
+            if (path.isBlank()) return false
+            val f = File(path)
+            return f.exists() && f.length() > 0L
+        }
+
+        fun matchExistingTrack(
+            libraryTracks: List<TrackEntity>,
+            title: String,
+            artist: String,
+            sourceUrl: String = "",
+            requireFileExists: Boolean = true
+        ): TrackEntity? {
+            if (libraryTracks.isEmpty()) return null
+            val cleanUrl = sourceUrl.trim()
+            val wantedCanonical = ReleaseClassifier.canonicalSongMatchKey(artist, title)
+
+            val candidates = if (requireFileExists) {
+                libraryTracks.filter { isValidAudioFile(it.filePath) }
+            } else {
+                libraryTracks
+            }
+            if (candidates.isEmpty()) return null
+
+            if (cleanUrl.isNotBlank()) {
+                candidates.firstOrNull {
+                    it.sourceUrl.isNotBlank() && it.sourceUrl.equals(cleanUrl, ignoreCase = true)
+                }?.let { return it }
+            }
+
+            candidates.firstOrNull {
+                ReleaseClassifier.canonicalSongMatchKey(it.artist, it.title) == wantedCanonical
+            }?.let { return it }
+
+            return candidates.firstOrNull { t ->
+                val artistParts = buildList {
+                    if (t.artist.isNotBlank()) {
+                        add(t.artist)
+                        addAll(t.artist.split(",", "&", "/").map { s -> s.trim() }.filter { s -> s.isNotBlank() })
+                    }
+                    if (t.albumArtist.isNotBlank()) add(t.albumArtist)
+                }
+                ItunesCoverClient.sameSong(
+                    wantedArtist = artist,
+                    wantedTitle = title,
+                    candidateArtists = artistParts,
+                    candidateTitle = t.title
+                )
+            }
+        }
+
+        fun isSameSongAsTask(
+            task: DownloadTaskEntity,
+            title: String,
+            artist: String,
+            sourceUrl: String = ""
+        ): Boolean {
+            val cleanUrl = sourceUrl.trim()
+            if (cleanUrl.isNotBlank() && task.sourceUrl.isNotBlank() &&
+                task.sourceUrl.equals(cleanUrl, ignoreCase = true)
+            ) {
+                return true
+            }
+            val taskKey = ReleaseClassifier.canonicalSongMatchKey(task.artist, task.title)
+            val wantedKey = ReleaseClassifier.canonicalSongMatchKey(artist, title)
+            if (taskKey == wantedKey) return true
+
+            val artistParts = buildList {
+                if (task.artist.isNotBlank()) {
+                    add(task.artist)
+                    addAll(task.artist.split(",", "&", "/").map { it.trim() }.filter { it.isNotBlank() })
+                }
+                if (task.albumArtist.isNotBlank()) add(task.albumArtist)
+            }
+            return ItunesCoverClient.sameSong(
+                wantedArtist = artist,
+                wantedTitle = title,
+                candidateArtists = artistParts,
+                candidateTitle = task.title
+            )
+        }
     }
 }

@@ -801,16 +801,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (resolved.kind == "playlist" && autoDownloadNew) {
                     val plId = ensureLocalPlaylistForCollection(resolved)
-                    totalQueued += downloadEngine.enqueueCollection(
+                    val res = downloadEngine.enqueueCollection(
                         tracks = resolved.tracks,
                         targetPlaylistId = plId,
                         releaseCategory = ReleaseClassifier.CATEGORY_PLAYLIST
                     )
+                    totalQueued += res.queuedNew
                 } else if (resolved.kind == "artist" && autoDownloadNew && resolved.tracks.isNotEmpty()) {
-                    totalQueued += downloadEngine.enqueueCollection(
+                    val res = downloadEngine.enqueueCollection(
                         tracks = resolved.tracks.take(5),
                         releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
                     )
+                    totalQueued += res.queuedNew
                 }
 
                 val newCount = if (resolved.kind == "artist") resolved.albums.size else resolved.tracks.size
@@ -950,14 +952,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }.onSuccess { col ->
                 val plId = ensureLocalPlaylistForCollection(col)
-                val queued = downloadEngine.enqueueCollection(
+                val res = downloadEngine.enqueueCollection(
                     tracks = col.tracks,
                     targetPlaylistId = plId,
                     releaseCategory = ReleaseClassifier.CATEGORY_PLAYLIST
                 )
+                val linked = res.totalLinkedWithoutDownload
                 _snackbarEvents.emit(
-                    if (queued > 0) "$queued titre(s) manquant(s) ajouté(s) à la file"
-                    else "Playlist « ${playlist.name} » déjà complète !"
+                    when {
+                        res.queuedNew > 0 && linked > 0 ->
+                            "${res.queuedNew} nouveau(x) téléchargement(s) + $linked titre(s) existant(s) rattaché(s) à « ${playlist.name} »"
+                        res.queuedNew > 0 ->
+                            "${res.queuedNew} titre(s) manquant(s) ajouté(s) à la file"
+                        linked > 0 ->
+                            "Playlist « ${playlist.name} » synchronisée ($linked titre(s) existant(s) rattaché(s) sans retéléchargement)"
+                        else ->
+                            "Playlist « ${playlist.name} » déjà complète !"
+                    }
                 )
             }.onFailure { e ->
                 _snackbarEvents.emit(e.message ?: "Échec de la synchronisation")
@@ -967,16 +978,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun enqueueDownload(track: ResolvedTrack) {
         viewModelScope.launch {
-            val existing = dao.findExistingTrack(track.title, track.artist)
-            if (existing != null && File(existing.filePath).exists()) {
-                _snackbarEvents.emit("« ${track.title} » est déjà dans votre bibliothèque")
-                return@launch
-            }
             val knownAlbum = track.album.trim().takeUnless {
                 ReleaseClassifier.isSingleTitleMarker(it) ||
                     ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title)
             }.orEmpty()
-            downloadEngine.enqueueTrack(
+            val outcome = downloadEngine.enqueueTrack(
                 track = track,
                 releaseCategory = if (knownAlbum.isNotBlank()) {
                     ReleaseClassifier.CATEGORY_ALBUM
@@ -984,10 +990,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ReleaseClassifier.CATEGORY_SINGLE
                 }
             )
-            if (knownAlbum.isNotBlank()) {
-                _snackbarEvents.emit("« ${track.title} » ajouté · Classé dans l'album « $knownAlbum »")
-            } else {
-                _snackbarEvents.emit("« ${track.title} » ajouté à la file (recherche d'album auto)")
+            when {
+                outcome.startsWith("existing:") ->
+                    _snackbarEvents.emit("« ${track.title} » est déjà dans votre bibliothèque")
+                outcome.startsWith("inflight:") ->
+                    _snackbarEvents.emit("« ${track.title} » est déjà en téléchargement")
+                knownAlbum.isNotBlank() ->
+                    _snackbarEvents.emit("« ${track.title} » ajouté · Classé dans l'album « $knownAlbum »")
+                else ->
+                    _snackbarEvents.emit("« ${track.title} » ajouté à la file (recherche d'album auto)")
             }
         }
     }
@@ -1021,18 +1032,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ensureLocalPlaylistForCollection(collection)
             } else null
 
-            val queued = downloadEngine.enqueueCollection(
+            val res = downloadEngine.enqueueCollection(
                 tracks = tracks,
                 targetPlaylistId = targetPlaylistId,
                 releaseCategory = category
             )
+            val queued = res.queuedNew
+            val linked = res.totalLinkedWithoutDownload
             val singleParentAlbum = if (tracks.size == 1 && collection.kind != "album") {
                 tracks.first().album.trim().takeUnless { ReleaseClassifier.isSingleTitleMarker(it) }.orEmpty()
             } else ""
 
             val msg = when {
+                collection.kind == "playlist" && queued > 0 && linked > 0 ->
+                    "Playlist « ${collection.title} » · $queued en téléchargement + $linked existant(s) ajouté(s) directement"
                 collection.kind == "playlist" && queued > 0 ->
-                    "Playlist « ${collection.title} » · $queued titre(s) (classement albums auto)"
+                    "Playlist « ${collection.title} » · $queued titre(s) en téléchargement"
+                collection.kind == "playlist" && linked > 0 && tracks.size == 1 ->
+                    "« ${tracks.first().title} » existe déjà · Ajouté directement à « ${collection.title} »"
+                collection.kind == "playlist" && linked > 0 ->
+                    "$linked titre(s) existant(s) ajouté(s) à « ${collection.title} » sans retéléchargement"
                 collection.kind == "playlist" ->
                     "Playlist « ${collection.title} » mise à jour dans vos Playlists"
                 collection.kind == "album" && queued > 0 ->
@@ -1053,14 +1072,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun enqueueTrackList(tracks: List<ResolvedTrack>) {
         if (tracks.isEmpty()) return
         viewModelScope.launch {
-            val queued = downloadEngine.enqueueCollection(
+            val res = downloadEngine.enqueueCollection(
                 tracks = tracks,
                 releaseCategory = ReleaseClassifier.CATEGORY_SINGLE
             )
-            if (queued == 0) {
+            if (res.queuedNew == 0) {
                 _snackbarEvents.emit("Ces titres sont déjà dans votre bibliothèque")
             } else {
-                _snackbarEvents.emit("$queued titre(s) ajouté(s) à la file")
+                _snackbarEvents.emit("${res.queuedNew} titre(s) ajouté(s) à la file")
             }
         }
     }
@@ -1072,17 +1091,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addCollectionToPlaylists(collection: ResolvedCollection) {
         viewModelScope.launch {
             val playlistId = ensureLocalPlaylistForCollection(collection)
-            val queued = downloadEngine.enqueueCollection(
+            val res = downloadEngine.enqueueCollection(
                 tracks = collection.tracks,
                 targetPlaylistId = playlistId,
                 releaseCategory = ReleaseClassifier.CATEGORY_PLAYLIST
             )
+            val linked = res.totalLinkedWithoutDownload
             _snackbarEvents.emit(
                 buildString {
-                    append("Playlist « ${collection.title} » enregistrée dans Playlists")
-                    if (queued > 0) append(" · $queued titre(s) en téléchargement")
+                    append("Playlist « ${collection.title} » enregistrée")
+                    if (linked > 0) append(" · $linked existant(s) lié(s)")
+                    if (res.queuedNew > 0) append(" · ${res.queuedNew} en téléchargement")
                 }
             )
+        }
+    }
+
+    /**
+     * Adds a catalog/streaming [track] directly to an existing local playlist [playlistId]:
+     * - If the song already exists locally (or is in-flight), links it directly WITHOUT re-downloading.
+     * - Otherwise downloads it once and links it automatically to [playlistId].
+     */
+    fun addOrQueueResolvedTrackToPlaylist(playlistId: Long, track: ResolvedTrack) {
+        viewModelScope.launch {
+            val knownAlbum = track.album.trim().takeUnless {
+                ReleaseClassifier.isSingleTitleMarker(it) ||
+                    ReleaseClassifier.baseSongKey(it) == ReleaseClassifier.baseSongKey(track.title)
+            }.orEmpty()
+            val outcome = downloadEngine.enqueueTrack(
+                track = track,
+                targetPlaylistId = playlistId,
+                releaseCategory = if (knownAlbum.isNotBlank()) {
+                    ReleaseClassifier.CATEGORY_ALBUM
+                } else {
+                    ReleaseClassifier.CATEGORY_SINGLE
+                }
+            )
+            val msg = when {
+                outcome.startsWith("existing:") ->
+                    "« ${track.title} » existe déjà · Ajouté directement à la playlist"
+                outcome.startsWith("inflight:") ->
+                    "« ${track.title} » en cours · Sera ajouté à la playlist"
+                else ->
+                    "« ${track.title} » en téléchargement vers la playlist"
+            }
+            _snackbarEvents.emit(msg)
+        }
+    }
+
+    fun createPlaylistAndAddResolvedTrack(name: String, track: ResolvedTrack) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val playlistId = dao.insertPlaylist(PlaylistEntity(name = clean))
+            addOrQueueResolvedTrackToPlaylist(playlistId, track)
         }
     }
 

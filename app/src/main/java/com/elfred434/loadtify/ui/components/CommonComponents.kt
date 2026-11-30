@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Download
@@ -1196,9 +1197,11 @@ fun ResolvedTrackRow(
     isPreviewPlaying: Boolean = false,
     selectable: Boolean = false,
     selected: Boolean = false,
+    isInTargetPlaylist: Boolean = false,
     onToggleSelect: (() -> Unit)? = null,
     onPreviewToggle: () -> Unit,
     onFindSimilar: ((ResolvedTrack) -> Unit)? = null,
+    onAddExistingToPlaylist: (() -> Unit)? = null,
     onDownload: () -> Unit
 ) {
     Row(
@@ -1213,7 +1216,12 @@ fun ResolvedTrackRow(
                 }
             )
             .clickable {
-                if (track.previewUrl.isNotBlank()) onPreviewToggle() else onDownload()
+                when {
+                    track.previewUrl.isNotBlank() -> onPreviewToggle()
+                    (isDownloaded || activeTask?.status == DownloadStatus.COMPLETED) &&
+                        !isInTargetPlaylist && onAddExistingToPlaylist != null -> onAddExistingToPlaylist()
+                    else -> onDownload()
+                }
             }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -1336,22 +1344,48 @@ fun ResolvedTrackRow(
 
         Spacer(modifier = Modifier.width(6.dp))
 
-        // Exact Downtify `DownloadState` slot
+        // Exact Downtify `DownloadState` slot + direct Playlist-Add action for existing tracks
         when {
             isDownloaded || activeTask?.status == DownloadStatus.COMPLETED -> {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(NocturneAccent.copy(alpha = 0.12f))
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Dans la bibliothèque",
-                        tint = NocturneAccent,
-                        modifier = Modifier.size(15.dp)
-                    )
+                if (!isInTargetPlaylist && onAddExistingToPlaylist != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(NocturneAccent.copy(alpha = 0.14f))
+                            .border(1.dp, NocturneAccent.copy(alpha = 0.38f), RoundedCornerShape(8.dp))
+                            .clickable(onClick = onAddExistingToPlaylist)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Déjà téléchargé",
+                            tint = NocturneAccent,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                            contentDescription = "Ajouter à la playlist sans retélécharger",
+                            tint = NocturneAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(NocturneAccent.copy(alpha = 0.12f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Dans la bibliothèque",
+                            tint = NocturneAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
 

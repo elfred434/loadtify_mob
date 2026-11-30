@@ -134,6 +134,12 @@ interface LibraryDao {
     @Query("DELETE FROM download_tasks WHERE status IN ('COMPLETED', 'CANCELED')")
     suspend fun clearFinishedTasks()
 
+    @Query("SELECT * FROM download_tasks WHERE status IN ('QUEUED', 'DOWNLOADING') ORDER BY createdAt ASC")
+    suspend fun getActiveTasks(): List<DownloadTaskEntity>
+
+    @Query("UPDATE download_tasks SET targetPlaylistId = :playlistId WHERE taskId = :taskId AND targetPlaylistId = 0")
+    suspend fun setTaskTargetPlaylistIfUnset(taskId: String, playlistId: Long)
+
     // --- Surveillance (Watched Playlists & Artists) ---
     @Query("SELECT * FROM watch_entries ORDER BY createdAt DESC")
     fun observeWatchedEntries(): Flow<List<WatchEntryEntity>>

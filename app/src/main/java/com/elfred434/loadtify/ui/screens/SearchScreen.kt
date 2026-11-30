@@ -110,6 +110,7 @@ fun SearchScreen(
     onRunRecentSearch: (String) -> Unit,
     onClearRecentSearches: () -> Unit,
     onDownloadSingle: (ResolvedTrack) -> Unit,
+    onAddTrackToPlaylist: ((ResolvedTrack) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit,
     onOpenAlbum: (ResolvedAlbumCard) -> Unit,
@@ -120,7 +121,12 @@ fun SearchScreen(
     var previewingLyricMatch by remember { mutableStateOf<LyricTrackMatch?>(null) }
 
     val taskByKey = remember(downloadTasks) {
-        downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+        buildMap {
+            for (t in downloadTasks) {
+                put("${t.artist.lowercase().trim()}|${t.title.lowercase().trim()}", t)
+                put(ReleaseClassifier.canonicalSongMatchKey(t.artist, t.title), t)
+            }
+        }
     }
 
     previewingLyricMatch?.let { selected ->
@@ -390,8 +396,9 @@ fun SearchScreen(
                 items = lyricsMatches,
                 key = { "lyr_${it.track.id}_${it.track.artist}_${it.track.title}" }
             ) { match ->
-                val key = "${match.track.artist.lowercase().trim()}|${match.track.title.lowercase().trim()}"
-                val inLib = match.isLocalLibraryMatch || downloadedKeys.contains(key)
+                val key = ReleaseClassifier.canonicalSongMatchKey(match.track.artist, match.track.title)
+                val inLib = match.isLocalLibraryMatch ||
+                    ReleaseClassifier.isTrackInKeySet(match.track.artist, match.track.title, downloadedKeys)
                 LyricMatchCard(
                     match = match,
                     isInLibrary = inLib,
@@ -594,8 +601,9 @@ fun SearchScreen(
                 return@LazyColumn
             }
             items(lyricsMatches, key = { "tab_lyr_${it.track.id}_${it.track.title}" }) { match ->
-                val key = "${match.track.artist.lowercase().trim()}|${match.track.title.lowercase().trim()}"
-                val inLib = match.isLocalLibraryMatch || downloadedKeys.contains(key)
+                val key = ReleaseClassifier.canonicalSongMatchKey(match.track.artist, match.track.title)
+                val inLib = match.isLocalLibraryMatch ||
+                    ReleaseClassifier.isTrackInKeySet(match.track.artist, match.track.title, downloadedKeys)
                 LyricMatchCard(
                     match = match,
                     isInLibrary = inLib,
@@ -660,8 +668,9 @@ fun SearchScreen(
             }
             val topLyricHits = lyricsMatches.filter { it.exactLyricVerified }.take(2)
             items(topLyricHits, key = { "all_lyr_${it.track.id}_${it.track.title}" }) { match ->
-                val key = "${match.track.artist.lowercase().trim()}|${match.track.title.lowercase().trim()}"
-                val inLib = match.isLocalLibraryMatch || downloadedKeys.contains(key)
+                val key = ReleaseClassifier.canonicalSongMatchKey(match.track.artist, match.track.title)
+                val inLib = match.isLocalLibraryMatch ||
+                    ReleaseClassifier.isTrackInKeySet(match.track.artist, match.track.title, downloadedKeys)
                 LyricMatchCard(
                     match = match,
                     isInLibrary = inLib,
@@ -699,18 +708,19 @@ fun SearchScreen(
 
             val tracksToShow = if (activeFilter == "all") searchTracks.take(6) else searchTracks
             items(tracksToShow, key = { "${it.id}_${it.title}_${it.artist}" }) { track ->
-                val key = "${track.artist.lowercase().trim()}|${track.title.lowercase().trim()}"
+                val key = ReleaseClassifier.canonicalSongMatchKey(track.artist, track.title)
                 val isPlayingRow = playerState.isPlaying && (
                     playerState.previewTrack?.contentKey == track.contentKey ||
                         playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == track.contentKey } == true
                     )
                 ResolvedTrackRow(
                     track = track,
-                    isDownloaded = downloadedKeys.contains(key),
+                    isDownloaded = ReleaseClassifier.isTrackInKeySet(track.artist, track.title, downloadedKeys),
                     activeTask = taskByKey[key],
                     isPreviewPlaying = isPlayingRow,
                     onPreviewToggle = { onPreviewTrack(track) },
                     onFindSimilar = onFindSimilar,
+                    onAddExistingToPlaylist = onAddTrackToPlaylist?.let { cb -> { cb(track) } },
                     onDownload = { onDownloadSingle(track) }
                 )
             }

@@ -240,6 +240,51 @@ object ReleaseClassifier {
         }
     }
 
+    private val SONG_NOISE_BRACKET_REGEX = Regex(
+        """[\(\[\{]\s*(?:(?:official|officiel|lyric|lyrics|paroles|audio|video|vidéo|clip|visualizer|hd|hq|4k|explicit|clean|radio\s*edit|album\s*version|single\s*version|version\s*album|remaster(?:ed)?(?:\s*\d{4})?|(?:\d{4}\s*)?remaster(?:ed)?|feat\.?|ft\.?|featuring)\b[^\)\]\}]*)[\)\]\}]""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SONG_NOISE_SUFFIX_REGEX = Regex(
+        """\s+[-–—]\s*(?:remaster(?:ed)?(?:\s*\d{4})?|(?:\d{4}\s*)?remaster(?:ed)?|official\s*(?:audio|video|music\s*video|lyric\s*video)|clip\s*officiel|audio\s*officiel|explicit|radio\s*edit)\s*$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val INLINE_FEAT_REGEX = Regex(
+        """\s+(?:feat\.?|ft\.?|featuring)\s+[^(\[\{-]+$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val ARTIST_SPLIT_REGEX = Regex("""\s*(?:,|&|/|;|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bx\b)\s*""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Canonical song deduplication key across Spotify, Deezer, YouTube, and local files:
+     * - Strips non-musical noise (`(Official Audio)`, `(Clip Officiel)`, `(Remastered 2020)`, `feat. ...`)
+     * - Preserves version-defining tags (`Remix`, `Sped Up`, `Slowed`, `Live`, `Acoustic`, `Instrumental`)
+     * - Normalizes primary artist and accents (`"Ninho, Fally Ipupa"` + `"Lettre à une femme"` -> `"ninho|lettre a une femme"`).
+     */
+    fun canonicalSongMatchKey(artist: String, title: String): String {
+        val primaryArtistRaw = artist.trim()
+            .split(ARTIST_SPLIT_REGEX)
+            .firstOrNull { it.isNotBlank() }
+            ?: artist.trim()
+        val normArtist = normalizeKey(primaryArtistRaw)
+
+        var cleanedTitle = title.trim()
+        // Repeatedly strip noise brackets (e.g. "Song (feat. X) (Official Audio)")
+        repeat(3) {
+            cleanedTitle = SONG_NOISE_BRACKET_REGEX.replace(cleanedTitle, " ").trim()
+        }
+        cleanedTitle = SONG_NOISE_SUFFIX_REGEX.replace(cleanedTitle, " ").trim()
+        cleanedTitle = INLINE_FEAT_REGEX.replace(cleanedTitle, " ").trim()
+        val normTitle = normalizeKey(cleanedTitle).ifBlank { normalizeKey(title) }
+        return "$normArtist|$normTitle"
+    }
+
+    fun isTrackInKeySet(artist: String, title: String, keys: Set<String>): Boolean {
+        if (keys.isEmpty()) return false
+        val legacy = "${artist.trim().lowercase()}|${title.trim().lowercase()}"
+        if (keys.contains(legacy)) return true
+        return keys.contains(canonicalSongMatchKey(artist, title))
+    }
+
     /**
      * Port of Downtify's `ReleaseCard.vue` `typeLabel`:
      * Returns `"Single"`, `"EP"`, or `"Album"` for top-left release card badges.

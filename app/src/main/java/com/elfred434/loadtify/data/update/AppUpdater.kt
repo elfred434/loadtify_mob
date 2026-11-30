@@ -71,6 +71,9 @@ object AppUpdater {
             val currentInfo = getInstalledPackageInfo(context)
             val currentCode = PackageInfoCompat.getLongVersionCode(currentInfo)
             val currentVersion = currentInfo.versionName ?: BuildConfig.VERSION_NAME
+            if (repo.isBlank()) {
+                return@withContext UpdateCheckResult.UpToDate(currentVersion, currentCode)
+            }
 
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")

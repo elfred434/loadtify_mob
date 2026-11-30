@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.rounded.Add
@@ -56,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.data.local.DownloadStatus
 import com.elfred434.loadtify.data.local.DownloadTaskEntity
+import com.elfred434.loadtify.data.local.PlaylistWithTracks
+import com.elfred434.loadtify.model.ReleaseClassifier
 import com.elfred434.loadtify.model.ResolvedAlbumCard
 import com.elfred434.loadtify.model.ResolvedCollection
 import com.elfred434.loadtify.model.ResolvedTrack
@@ -91,6 +94,7 @@ fun LinkScreen(
     collection: ResolvedCollection?,
     downloadedKeys: Set<String>,
     downloadTasks: List<DownloadTaskEntity>,
+    playlists: List<PlaylistWithTracks> = emptyList(),
     playerState: PlayerUiState,
     isWatched: Boolean = false,
     onBack: () -> Unit,
@@ -99,6 +103,7 @@ fun LinkScreen(
     onDownloadSelection: (List<ResolvedTrack>) -> Unit,
     onDownloadAllNew: (ResolvedCollection) -> Unit,
     onAddCollectionToPlaylists: (ResolvedCollection) -> Unit,
+    onAddTrackToAnyPlaylist: ((ResolvedTrack) -> Unit)? = null,
     onToggleWatch: ((ResolvedCollection) -> Unit)? = null,
     onPlayMixedQueue: ((List<ResolvedTrack>, Int, Boolean) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
@@ -111,17 +116,25 @@ fun LinkScreen(
     var selectedIds by remember(collection?.title) { mutableStateOf(setOf<String>()) }
 
     val taskByKey = remember(downloadTasks) {
-        downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+        buildMap {
+            for (t in downloadTasks) {
+                put("${t.artist.lowercase().trim()}|${t.title.lowercase().trim()}", t)
+                put(ReleaseClassifier.canonicalSongMatchKey(t.artist, t.title), t)
+            }
+        }
     }
 
     fun trackKey(t: ResolvedTrack): String =
-        "${t.artist.lowercase().trim()}|${t.title.lowercase().trim()}"
+        ReleaseClassifier.canonicalSongMatchKey(t.artist, t.title)
 
     fun isTrackInLibrary(t: ResolvedTrack): Boolean =
-        downloadedKeys.contains(trackKey(t))
+        ReleaseClassifier.isTrackInKeySet(t.artist, t.title, downloadedKeys)
+
+    fun activeTaskFor(t: ResolvedTrack): DownloadTaskEntity? =
+        taskByKey[trackKey(t)] ?: taskByKey["${t.artist.lowercase().trim()}|${t.title.lowercase().trim()}"]
 
     fun isTrackInQueue(t: ResolvedTrack): Boolean {
-        val task = taskByKey[trackKey(t)] ?: return false
+        val task = activeTaskFor(t) ?: return false
         return task.status == DownloadStatus.DOWNLOADING || task.status == DownloadStatus.QUEUED
     }
 
@@ -242,9 +255,32 @@ fun LinkScreen(
 
         val col = collection ?: return@LazyColumn
         val allTracks = col.tracks
+        val matchingLocalPlaylist = if (col.kind == "playlist") {
+            val cleanUrl = col.sourceUrl.trim()
+            val cleanName = col.title.trim()
+            playlists.firstOrNull {
+                (cleanUrl.isNotBlank() && it.playlist.sourceUrl.equals(cleanUrl, ignoreCase = true)) ||
+                    it.playlist.name.equals(cleanName, ignoreCase = true)
+            }
+        } else null
+        val inTargetPlaylistKeys = if (matchingLocalPlaylist != null) {
+            matchingLocalPlaylist.tracks.flatMap {
+                listOf(
+                    "${it.artist.trim().lowercase()}|${it.title.trim().lowercase()}",
+                    ReleaseClassifier.canonicalSongMatchKey(it.artist, it.title)
+                )
+            }.toSet()
+        } else emptySet()
+
+        fun isTrackInTargetPlaylist(t: ResolvedTrack): Boolean =
+            col.kind == "playlist" && ReleaseClassifier.isTrackInKeySet(t.artist, t.title, inTargetPlaylistKeys)
+
         val inLibCount = allTracks.count { isTrackInLibrary(it) }
         val inQueueCount = allTracks.count { isTrackInQueue(it) }
         val newCount = allTracks.count { !isTrackInLibrary(it) && !isTrackInQueue(it) }
+        val unlinkedExistingCount = if (col.kind == "playlist") {
+            allTracks.count { isTrackInLibrary(it) && !isTrackInTargetPlaylist(it) }
+        } else 0
         val totalDurationLabel = formatTotalLengthLabel(allTracks.sumOf { it.durationSec })
 
         val kicker = buildString {
@@ -396,13 +432,18 @@ fun LinkScreen(
                         }
                     }
 
-                    // Primary Download All / New button with explicit category wording
-                    if (newCount > 0) {
+                    // Primary Download / Link-Existing-to-Playlist button
+                    if (newCount > 0 || unlinkedExistingCount > 0) {
                         val primaryLabel = when (col.kind) {
-                            "playlist" -> if (newCount == allTracks.size) {
-                                "Télécharger la playlist (${allTracks.size})"
-                            } else {
-                                "Télécharger $newCount nouveaux (Playlist)"
+                            "playlist" -> when {
+                                newCount == 0 ->
+                                    "Ajouter $unlinkedExistingCount existant${if (unlinkedExistingCount > 1) "s" else ""} à la playlist"
+                                unlinkedExistingCount > 0 ->
+                                    "Télécharger $newCount + lier $unlinkedExistingCount existant${if (unlinkedExistingCount > 1) "s" else ""}"
+                                newCount == allTracks.size ->
+                                    "Télécharger la playlist (${allTracks.size})"
+                                else ->
+                                    "Télécharger $newCount nouveaux (Playlist)"
                             }
                             "album" -> if (newCount == allTracks.size) {
                                 "Télécharger l’album (${allTracks.size})"
@@ -426,7 +467,11 @@ fun LinkScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Download,
+                                imageVector = if (newCount == 0 && col.kind == "playlist") {
+                                    Icons.AutoMirrored.Rounded.PlaylistAdd
+                                } else {
+                                    Icons.Rounded.Download
+                                },
                                 contentDescription = null,
                                 tint = Color.White,
                                 modifier = Modifier.size(16.dp)
@@ -456,7 +501,11 @@ fun LinkScreen(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "Tout est dans votre bibliothèque",
+                                text = if (col.kind == "playlist") {
+                                    "Déjà dans cette playlist"
+                                } else {
+                                    "Tout est dans votre bibliothèque"
+                                },
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = NocturneAccent
@@ -579,11 +628,16 @@ fun LinkScreen(
                     else -> true
                 }
             }
-            val selectableNew = visibleTracks.filter { !isTrackInLibrary(it) && !isTrackInQueue(it) }
+            val selectableNew = visibleTracks.filter { t ->
+                val actionableExistingInPlaylist = col.kind == "playlist" && isTrackInLibrary(t) && !isTrackInTargetPlaylist(t)
+                (!isTrackInLibrary(t) || actionableExistingInPlaylist) && !isTrackInQueue(t)
+            }
 
             if (selectableNew.isNotEmpty()) {
                 item {
                     val allSelected = selectableNew.all { selectedIds.contains(trackKey(it)) }
+                    val pickedTracks = allTracks.filter { selectedIds.contains(trackKey(it)) }
+                    val allPickedAlreadyLocal = pickedTracks.isNotEmpty() && pickedTracks.all { isTrackInLibrary(it) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -649,14 +703,22 @@ fun LinkScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Download,
+                                    imageVector = if (allPickedAlreadyLocal && col.kind == "playlist") {
+                                        Icons.AutoMirrored.Rounded.PlaylistAdd
+                                    } else {
+                                        Icons.Rounded.Download
+                                    },
                                     contentDescription = null,
                                     tint = Color.White,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = "Télécharger la sélection",
+                                    text = if (allPickedAlreadyLocal && col.kind == "playlist") {
+                                        "Ajouter à la playlist"
+                                    } else {
+                                        "Télécharger la sélection"
+                                    },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color.White
@@ -699,12 +761,17 @@ fun LinkScreen(
         ) { track ->
             val key = trackKey(track)
             val inLib = isTrackInLibrary(track)
-            val task = taskByKey[key]
-            val canSelect = allTracks.size > 1 && !inLib && task == null
+            val inTargetPlaylist = isTrackInTargetPlaylist(track)
+            val task = activeTaskFor(track)
+            val canSelect = allTracks.size > 1 &&
+                (!inLib || (col.kind == "playlist" && !inTargetPlaylist)) &&
+                task == null
 
             val isRowPlaying = playerState.isPlaying && (
                 playerState.previewTrack?.contentKey == track.contentKey ||
-                    playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == track.contentKey } == true
+                    playerState.currentTrack?.let {
+                        ReleaseClassifier.canonicalSongMatchKey(it.artist, it.title) == key
+                    } == true
                 )
 
             Box(modifier = Modifier.padding(horizontal = 10.dp)) {
@@ -715,6 +782,7 @@ fun LinkScreen(
                     isPreviewPlaying = isRowPlaying,
                     selectable = canSelect,
                     selected = selectedIds.contains(key),
+                    isInTargetPlaylist = inTargetPlaylist,
                     onToggleSelect = {
                         selectedIds = if (selectedIds.contains(key)) {
                             selectedIds - key
@@ -731,6 +799,11 @@ fun LinkScreen(
                         }
                     },
                     onFindSimilar = onFindSimilar,
+                    onAddExistingToPlaylist = when {
+                        col.kind == "playlist" -> ({ onDownloadSingle(track) })
+                        onAddTrackToAnyPlaylist != null -> ({ onAddTrackToAnyPlaylist(track) })
+                        else -> null
+                    },
                     onDownload = { onDownloadSingle(track) }
                 )
             }

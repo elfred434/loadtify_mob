@@ -112,13 +112,19 @@ fun DiscoverScreen(
     onSelectMood: (String) -> Unit,
     onRefresh: () -> Unit,
     onDownloadSingle: (ResolvedTrack) -> Unit,
+    onAddTrackToPlaylist: ((ResolvedTrack) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit
 ) {
     var selectedMood by remember { mutableStateOf("for_you") }
     var localFinderInput by remember(finderQuery) { mutableStateOf(finderQuery) }
     val taskByKey = remember(downloadTasks) {
-        downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+        buildMap {
+            for (t in downloadTasks) {
+                put("${t.artist.lowercase().trim()}|${t.title.lowercase().trim()}", t)
+                put(ReleaseClassifier.canonicalSongMatchKey(t.artist, t.title), t)
+            }
+        }
     }
 
     LazyColumn(
@@ -277,13 +283,15 @@ fun DiscoverScreen(
                 }
                 items(finderTracks, key = { "finder_${it.id}" }) { track ->
                     val key = track.contentKey
+                    val canonKey = ReleaseClassifier.canonicalSongMatchKey(track.artist, track.title)
                     ResolvedTrackRow(
                         track = track,
-                        isDownloaded = downloadedKeys.contains(key),
-                        activeTask = taskByKey[key],
+                        isDownloaded = ReleaseClassifier.isTrackInKeySet(track.artist, track.title, downloadedKeys),
+                        activeTask = taskByKey[key] ?: taskByKey[canonKey],
                         isPreviewPlaying = playerState.previewTrack?.contentKey == key && playerState.isPlaying,
                         onPreviewToggle = { onPreviewTrack(track) },
                         onFindSimilar = onFindSimilar,
+                        onAddExistingToPlaylist = onAddTrackToPlaylist?.let { cb -> { cb(track) } },
                         onDownload = { onDownloadSingle(track) }
                     )
                 }
@@ -530,14 +538,15 @@ fun DiscoverScreen(
         } else {
             itemsIndexed(discoverTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
                 val key = track.contentKey
+                val canonKey = ReleaseClassifier.canonicalSongMatchKey(track.artist, track.title)
                 val isRowPlaying = playerState.isPlaying && (
                     playerState.previewTrack?.contentKey == key ||
                         playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == key } == true
                     )
                 ResolvedTrackRow(
                     track = track,
-                    isDownloaded = downloadedKeys.contains(key),
-                    activeTask = taskByKey[key],
+                    isDownloaded = ReleaseClassifier.isTrackInKeySet(track.artist, track.title, downloadedKeys),
+                    activeTask = taskByKey[key] ?: taskByKey[canonKey],
                     isPreviewPlaying = isRowPlaying,
                     onPreviewToggle = {
                         if (onPlayMixedQueue != null && discoverTracks.size > 1) {
@@ -547,6 +556,7 @@ fun DiscoverScreen(
                         }
                     },
                     onFindSimilar = onFindSimilar,
+                    onAddExistingToPlaylist = onAddTrackToPlaylist?.let { cb -> { cb(track) } },
                     onDownload = { onDownloadSingle(track) }
                 )
             }
@@ -573,13 +583,19 @@ fun ChartsScreen(
     onOpenAlbum: (ResolvedAlbumCard) -> Unit = {},
     onOpenArtist: (ResolvedArtistCard) -> Unit = {},
     onOpenPlaylist: (ResolvedPlaylistCard) -> Unit = {},
+    onAddTrackToPlaylist: ((ResolvedTrack) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit
 ) {
     var category by remember { mutableStateOf("top") }
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Titres, 1=Albums, 2=Artistes, 3=Playlists
     val taskByKey = remember(downloadTasks) {
-        downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+        buildMap {
+            for (t in downloadTasks) {
+                put("${t.artist.lowercase().trim()}|${t.title.lowercase().trim()}", t)
+                put(ReleaseClassifier.canonicalSongMatchKey(t.artist, t.title), t)
+            }
+        }
     }
     val effectiveTracks = if (chartTracks.isNotEmpty()) chartTracks else chartBundle.tracks
 
@@ -710,10 +726,11 @@ fun ChartsScreen(
                             modifier = Modifier.width(24.dp)
                         )
                         Box(modifier = Modifier.weight(1f)) {
+                            val canonKey = ReleaseClassifier.canonicalSongMatchKey(track.artist, track.title)
                             ResolvedTrackRow(
                                 track = track,
-                                isDownloaded = downloadedKeys.contains(key),
-                                activeTask = taskByKey[key],
+                                isDownloaded = ReleaseClassifier.isTrackInKeySet(track.artist, track.title, downloadedKeys),
+                                activeTask = taskByKey[key] ?: taskByKey[canonKey],
                                 isPreviewPlaying = isRowPlaying,
                                 onPreviewToggle = {
                                     if (onPlayMixedQueue != null && effectiveTracks.size > 1) {
@@ -723,6 +740,7 @@ fun ChartsScreen(
                                     }
                                 },
                                 onFindSimilar = onFindSimilar,
+                                onAddExistingToPlaylist = onAddTrackToPlaylist?.let { cb -> { cb(track) } },
                                 onDownload = { onDownloadSingle(track) }
                             )
                         }
@@ -826,13 +844,19 @@ fun SimilarScreen(
     onPlayMixedQueue: ((List<ResolvedTrack>, Int, Boolean) -> Unit)? = null,
     onDownloadSingle: (ResolvedTrack) -> Unit,
     onDownloadAll: (List<ResolvedTrack>) -> Unit,
+    onAddTrackToPlaylist: ((ResolvedTrack) -> Unit)? = null,
     onPreviewTrack: (ResolvedTrack) -> Unit,
     onFindSimilar: (ResolvedTrack) -> Unit
 ) {
     var artistInput by remember(seedArtist) { mutableStateOf(seedArtist) }
     var titleInput by remember(seedTitle) { mutableStateOf(seedTitle) }
     val taskByKey = remember(downloadTasks) {
-        downloadTasks.associateBy { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" }
+        buildMap {
+            for (t in downloadTasks) {
+                put("${t.artist.lowercase().trim()}|${t.title.lowercase().trim()}", t)
+                put(ReleaseClassifier.canonicalSongMatchKey(t.artist, t.title), t)
+            }
+        }
     }
 
     fun triggerSearch() {
@@ -1051,14 +1075,15 @@ fun SimilarScreen(
         } else {
             itemsIndexed(similarTracks, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
                 val key = track.contentKey
+                val canonKey = ReleaseClassifier.canonicalSongMatchKey(track.artist, track.title)
                 val isRowPlaying = playerState.isPlaying && (
                     playerState.previewTrack?.contentKey == key ||
                         playerState.currentTrack?.let { "${it.artist.lowercase().trim()}|${it.title.lowercase().trim()}" == key } == true
                     )
                 ResolvedTrackRow(
                     track = track,
-                    isDownloaded = downloadedKeys.contains(key),
-                    activeTask = taskByKey[key],
+                    isDownloaded = ReleaseClassifier.isTrackInKeySet(track.artist, track.title, downloadedKeys),
+                    activeTask = taskByKey[key] ?: taskByKey[canonKey],
                     isPreviewPlaying = isRowPlaying,
                     onPreviewToggle = {
                         if (onPlayMixedQueue != null && similarTracks.size > 1) {
@@ -1068,6 +1093,7 @@ fun SimilarScreen(
                         }
                     },
                     onFindSimilar = onFindSimilar,
+                    onAddExistingToPlaylist = onAddTrackToPlaylist?.let { cb -> { cb(track) } },
                     onDownload = { onDownloadSingle(track) }
                 )
             }

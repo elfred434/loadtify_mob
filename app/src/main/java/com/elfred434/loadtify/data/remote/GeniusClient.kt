@@ -7,6 +7,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.elfred434.loadtify.BuildConfig
 import com.elfred434.loadtify.data.local.SettingsStore
 import com.elfred434.loadtify.model.LyricsCandidate
 import com.elfred434.loadtify.model.ReleaseClassifier
@@ -33,6 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
 import java.net.URLEncoder
 import java.text.Normalizer
+import java.util.Base64
 import kotlin.coroutines.resume
 
 data class GeniusSongHit(
@@ -129,8 +131,29 @@ object GeniusClient {
     @Volatile
     private var configuredAccessToken: String = ""
 
+    private val buildSecretToken: String by lazy {
+        unmaskBuildSecretToken(BuildConfig.GENIUS_TOKEN_MASKED, BuildConfig.GENIUS_TOKEN_KEY)
+    }
+
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val webViewMutex = Mutex()
+
+    fun hasBuildSecretToken(): Boolean = buildSecretToken.isNotBlank()
+
+    internal fun unmaskBuildSecretToken(maskedB64: String, keyB64: String): String = runCatching {
+        if (maskedB64.isBlank() || keyB64.isBlank()) return ""
+        val encBytes = Base64.getDecoder().decode(maskedB64)
+        val keyBytes = Base64.getDecoder().decode(keyB64)
+        if (encBytes.isEmpty() || encBytes.size != keyBytes.size) return ""
+        val plain = ByteArray(encBytes.size) { i -> (encBytes[i].toInt() xor keyBytes[i].toInt()).toByte() }
+        String(plain, Charsets.UTF_8).trim()
+    }.getOrDefault("")
+
+    private fun resolveEffectiveToken(explicitToken: String?): String {
+        if (!explicitToken.isNullOrBlank()) return explicitToken.trim()
+        if (configuredAccessToken.isNotBlank()) return configuredAccessToken.trim()
+        return buildSecretToken
+    }
 
     fun init(context: Context, settingsStore: SettingsStore) {
         appContext = context.applicationContext
@@ -184,7 +207,7 @@ object GeniusClient {
     ): List<GeniusSongHit> = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isBlank()) return@withContext emptyList()
-        val token = (explicitToken ?: configuredAccessToken).trim()
+        val token = resolveEffectiveToken(explicitToken)
 
         val hits = mutableListOf<GeniusSongHit>()
 
