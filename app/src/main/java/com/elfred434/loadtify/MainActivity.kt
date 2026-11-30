@@ -584,6 +584,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                     trackForPlaylistDialog = track
                 } else {
                     resolvedTrackForPlaylistDialog = ResolvedTrack(
+                        id = track.id,
                         title = track.title,
                         artist = track.artist,
                         album = track.album,
@@ -593,7 +594,7 @@ fun LoadtifyRootScreen(viewModel: MainViewModel) {
                         trackNumber = track.trackNumber,
                         releaseYear = track.releaseYear,
                         explicit = track.explicit,
-                        source = track.source,
+                        source = "youtube",
                         sourceUrl = track.sourceUrl
                     )
                 }
