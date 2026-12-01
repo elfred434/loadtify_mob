@@ -640,9 +640,9 @@ object SpotifyClient {
             async(Dispatchers.IO) {
                 if (song.spotifyId.length == 22 && (song.coverUrl.isBlank() || song.albumName.isBlank())) {
                     sem.withPermit {
-                        resolveTrackById(song.spotifyId)?.copy(
-                            previewUrl = song.previewUrl.ifBlank { it.previewUrl }
-                        ) ?: song
+                        resolveTrackById(song.spotifyId)?.let { resolved ->
+                            resolved.copy(previewUrl = song.previewUrl.ifBlank { resolved.previewUrl })
+                        } ?: song
                     }
                 } else {
                     song
