@@ -51,7 +51,7 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="2.7.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="3.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -145,15 +145,14 @@ jobs:
             dist/*.apk
             dist/SHA256SUMS.txt
           body: |
-            ## Loadtify v${{ steps.meta.outputs.version_name }}
+            ## Loadtify v${{ steps.meta.outputs.version_name }} — Réécriture intégrale (Moteur Downtify v3.14)
 
-            - **Zéro Retéléchargement & Liaison Directe aux Playlists** :
-              - Lorsqu'un titre existe déjà dans votre bibliothèque locale (même avec des variantes de titre/artiste entre Spotify, Deezer et YouTube), il n'est **jamais retéléchargé** : il est immédiatement ajouté à la playlist de destination.
-              - Déduplication intelligente des téléchargements en cours : si deux playlists partagent un même morceau en cours de téléchargement, une seule extraction a lieu et le titre est rattaché aux deux playlists.
-            - **Recherche & Paroles Multi-Sources (`Genius.com` · `LRCLIB` · `Kugou` · `NetEase`)** :
-              - Recherche d'une chanson à partir de quelques mots de ses paroles (`Recherche → Paroles`), écoute directe au passage exact, sélecteur interactif de paroles, ajustement du décalage `.LRC` et prise en charge des liens `genius.com`.
-            - **Affiliation Automatique d'Album & Sécurité CI** :
-              - Classement automatique des morceaux dans leur véritable album studio, pochettes individuelles 1000×1000 et gestion intégrale des secrets via GitHub Actions Secrets.
+            - **Résolution Spotify Partner GraphQL sans compte (`fetchPlaylist` & Discographie complète)** :
+              - Extraction paginée illimitée des playlists Spotify, albums individuels (`albumOfTrack`), artistes structurés, pochettes carrées haute définition et mosaïque 2×2 automatique.
+            - **Catalogue & Enrichissement HD 1200×1200 (`YouTube Music InnerTube` · `iTunes` · `Deezer` · `Spotify`)** :
+              - Mesure réelle de la résolution des pochettes (`1200×1200` YouTube Music / iTunes, `1000×1000` Deezer, `640×640` Spotify) sans jamais réutiliser l'image d'une playlist.
+            - **Zéro Retéléchargement, Playlists `.m3u` & Paroles Synchronisées `.lrc`** :
+              - Tout morceau déjà présent dans la bibliothèque locale est lié instantanément aux playlists sans retéléchargement, avec déduplication des doublons intra-playlist (`SongIdentity` + `ISRC`), paroles synchronisées (`LRCLIB` + `NetEase`), import CSV (`Exportify`/`Soundiiz`), Surveillance (`Watch`), Podcasts, Corbeille et streaming hybride.
             - **Recommandé (smartphones récents)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-arm64-v8a.apk`
             - **Universel (toutes architectures)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-universal.apk`
 

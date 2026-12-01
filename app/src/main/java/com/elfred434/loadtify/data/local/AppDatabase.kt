@@ -8,173 +8,210 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
-import androidx.room.Transaction
-import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface LibraryDao {
 
-    // --- Tracks ---
-    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
-    fun observeAllTracks(): Flow<List<TrackEntity>>
+    // --- Library Tracks & Trash ---
+    @Query("SELECT * FROM tracks WHERE inTrash = 0 ORDER BY addedAt DESC")
+    fun observeActiveTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE inTrash = 1 ORDER BY trashedAt DESC")
+    fun observeTrashTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE inTrash = 0 AND liked = 1 ORDER BY addedAt DESC")
+    fun observeLikedTracks(): Flow<List<TrackEntity>>
+
+    @Query("SELECT * FROM tracks WHERE inTrash = 0")
+    suspend fun getAllActiveTracks(): List<TrackEntity>
 
     @Query("SELECT * FROM tracks")
-    suspend fun getAllTracks(): List<TrackEntity>
-
-    @Query("SELECT * FROM tracks WHERE liked = 1 ORDER BY addedAt DESC")
-    fun observeLikedTracks(): Flow<List<TrackEntity>>
+    suspend fun getAllTracksIncludingTrash(): List<TrackEntity>
 
     @Query("SELECT * FROM tracks WHERE id = :id LIMIT 1")
     suspend fun getTrackById(id: String): TrackEntity?
-
-    @Query(
-        "SELECT * FROM tracks WHERE LOWER(title) = LOWER(:title) AND LOWER(artist) = LOWER(:artist) LIMIT 1"
-    )
-    suspend fun findExistingTrack(title: String, artist: String): TrackEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTrack(track: TrackEntity)
 
     @Query("UPDATE tracks SET liked = :liked WHERE id = :id")
-    suspend fun setLiked(id: String, liked: Boolean)
-
-    @Query("UPDATE tracks SET syncedLyrics = :synced, plainLyrics = :plain WHERE id = :id")
-    suspend fun updateLyrics(id: String, synced: String, plain: String)
+    suspend fun setTrackLiked(id: String, liked: Boolean)
 
     @Query("UPDATE tracks SET playCount = playCount + 1 WHERE id = :id")
     suspend fun incrementPlayCount(id: String)
 
-    @Query("DELETE FROM tracks WHERE id = :id")
-    suspend fun deleteTrackById(id: String)
+    @Query("UPDATE tracks SET syncedLyrics = :synced, plainLyrics = :plain WHERE id = :id")
+    suspend fun updateLyrics(id: String, synced: String, plain: String)
 
-    // --- Playlists ---
-    @Transaction
-    @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
-    fun observePlaylistsWithTracks(): Flow<List<PlaylistWithTracks>>
+    @Query(
+        """
+        UPDATE tracks
+        SET title = :title, artist = :artist, album = :album, albumArtist = :albumArtist,
+            trackNumber = :trackNumber, releaseYear = :releaseYear, songKey = :songKey
+        WHERE id = :id
+        """
+    )
+    suspend fun updateTrackMetadata(
+        id: String,
+        title: String,
+        artist: String,
+        album: String,
+        albumArtist: String,
+        trackNumber: Int,
+        releaseYear: String,
+        songKey: String
+    )
+
+    @Query("UPDATE tracks SET inTrash = 1, trashedAt = :now WHERE id = :id")
+    suspend fun moveTrackToTrash(id: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE tracks SET inTrash = 0, trashedAt = 0 WHERE id = :id")
+    suspend fun restoreTrackFromTrash(id: String)
+
+    @Query("DELETE FROM tracks WHERE id = :id")
+    suspend fun deleteTrackPermanently(id: String)
+
+    @Query("SELECT * FROM tracks WHERE inTrash = 1")
+    suspend fun getTrashTracksSnapshot(): List<TrackEntity>
+
+    // --- Playlists & Ordered CrossRefs ---
+    @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
+    fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists ORDER BY updatedAt DESC")
+    suspend fun getAllPlaylists(): List<PlaylistEntity>
+
+    @Query("SELECT * FROM playlists WHERE playlistId = :playlistId LIMIT 1")
+    suspend fun getPlaylistById(playlistId: Long): PlaylistEntity?
+
+    @Query("SELECT * FROM playlists WHERE sourceUrl = :sourceUrl AND sourceUrl != '' LIMIT 1")
+    suspend fun getPlaylistBySourceUrl(sourceUrl: String): PlaylistEntity?
+
+    @Query("SELECT * FROM playlists WHERE LOWER(name) = LOWER(:name) LIMIT 1")
+    suspend fun getPlaylistByName(name: String): PlaylistEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylist(playlist: PlaylistEntity): Long
 
-    @Query(
-        "SELECT * FROM playlists WHERE (:sourceUrl != '' AND sourceUrl = :sourceUrl) OR LOWER(name) = LOWER(:name) ORDER BY playlistId ASC LIMIT 1"
-    )
-    suspend fun findExistingPlaylist(sourceUrl: String, name: String): PlaylistEntity?
+    @Query("UPDATE playlists SET name = :name, updatedAt = :now WHERE playlistId = :playlistId")
+    suspend fun renamePlaylist(playlistId: Long, name: String, now: Long = System.currentTimeMillis())
 
-    @Query(
-        "UPDATE playlists SET name = :name, coverUrl = :coverUrl, sourceUrl = :sourceUrl, expectedCount = :expectedCount WHERE playlistId = :playlistId"
-    )
-    suspend fun updatePlaylistMetadata(
-        playlistId: Long,
-        name: String,
-        coverUrl: String,
-        sourceUrl: String,
-        expectedCount: Int = 0
-    )
+    @Query("UPDATE playlists SET m3uPath = :m3uPath, updatedAt = :now WHERE playlistId = :playlistId")
+    suspend fun updatePlaylistM3uPath(playlistId: Long, m3uPath: String, now: Long = System.currentTimeMillis())
 
-    @Query("UPDATE playlists SET name = :newName WHERE playlistId = :playlistId")
-    suspend fun renamePlaylist(playlistId: Long, newName: String)
+    @Query("UPDATE playlists SET expectedCount = :expectedCount, updatedAt = :now WHERE playlistId = :playlistId")
+    suspend fun updatePlaylistExpectedCount(playlistId: Long, expectedCount: Int, now: Long = System.currentTimeMillis())
 
     @Query("DELETE FROM playlists WHERE playlistId = :playlistId")
     suspend fun deletePlaylist(playlistId: Long)
 
-    @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
-    suspend fun clearPlaylistRefs(playlistId: Long)
+    @Query("SELECT * FROM playlist_tracks ORDER BY playlistId ASC, position ASC, addedAt ASC")
+    fun observeAllPlaylistCrossRefs(): Flow<List<PlaylistTrackCrossRef>>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun addTrackToPlaylist(ref: PlaylistTrackCrossRef)
+    @Query(
+        """
+        SELECT t.* FROM tracks t
+        INNER JOIN playlist_tracks pt ON pt.trackId = t.id
+        WHERE pt.playlistId = :playlistId AND t.inTrash = 0
+        ORDER BY pt.position ASC, pt.addedAt ASC
+        """
+    )
+    suspend fun getOrderedTracksForPlaylist(playlistId: Long): List<TrackEntity>
+
+    @Query("SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlistId = :playlistId")
+    suspend fun getMaxPositionInPlaylist(playlistId: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaylistTrack(ref: PlaylistTrackCrossRef)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId)")
+    suspend fun isTrackInPlaylist(playlistId: Long, trackId: String): Boolean
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String)
 
-    @Query("DELETE FROM playlist_tracks WHERE trackId = :trackId")
-    suspend fun removeTrackFromAllPlaylists(trackId: String)
-
     // --- Download Queue ---
-    @Query("SELECT * FROM download_tasks ORDER BY createdAt DESC")
-    fun observeDownloadTasks(): Flow<List<DownloadTaskEntity>>
+    @Query("SELECT * FROM queue_tasks ORDER BY createdAt DESC")
+    fun observeQueueTasks(): Flow<List<QueueTaskEntity>>
 
-    @Query("SELECT * FROM download_tasks WHERE status = 'QUEUED' ORDER BY createdAt ASC LIMIT 1")
-    suspend fun nextQueuedTask(): DownloadTaskEntity?
+    @Query("SELECT * FROM queue_tasks WHERE status IN ('QUEUED', 'DOWNLOADING') ORDER BY createdAt ASC")
+    suspend fun getActiveQueueTasks(): List<QueueTaskEntity>
 
-    @Query("SELECT * FROM download_tasks WHERE taskId = :taskId LIMIT 1")
-    suspend fun getTask(taskId: String): DownloadTaskEntity?
+    @Query("SELECT * FROM queue_tasks WHERE status = 'QUEUED' ORDER BY createdAt ASC LIMIT 1")
+    suspend fun nextQueuedTask(): QueueTaskEntity?
+
+    @Query("SELECT * FROM queue_tasks WHERE taskId = :taskId LIMIT 1")
+    suspend fun getQueueTaskById(taskId: String): QueueTaskEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertTask(task: DownloadTaskEntity)
+    suspend fun upsertQueueTask(task: QueueTaskEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQueueTasks(tasks: List<QueueTaskEntity>)
 
     @Query(
-        "UPDATE download_tasks SET status = :status, progress = :progress, statusMessage = :message, updatedAt = :updatedAt WHERE taskId = :taskId"
+        """
+        UPDATE queue_tasks
+        SET status = :status, progress = :progress, statusDetail = :detail,
+            errorMessage = :error, resultTrackId = :resultTrackId, updatedAt = :now
+        WHERE taskId = :taskId
+        """
     )
-    suspend fun updateTaskProgress(
+    suspend fun updateQueueTaskProgress(
         taskId: String,
         status: String,
         progress: Float,
-        message: String,
-        updatedAt: Long = System.currentTimeMillis()
+        detail: String,
+        error: String = "",
+        resultTrackId: String = "",
+        now: Long = System.currentTimeMillis()
     )
 
-    @Query(
-        "UPDATE download_tasks SET status = 'COMPLETED', progress = 100, statusMessage = :message, outputTrackId = :trackId, updatedAt = :updatedAt WHERE taskId = :taskId"
-    )
-    suspend fun markTaskCompleted(
-        taskId: String,
-        trackId: String,
-        message: String = "Téléchargé",
-        updatedAt: Long = System.currentTimeMillis()
-    )
-
-    @Query("UPDATE download_tasks SET status = 'QUEUED', progress = 0, statusMessage = 'En attente…' WHERE status = 'DOWNLOADING'")
+    @Query("UPDATE queue_tasks SET status = 'QUEUED', progress = 0, statusDetail = 'En attente' WHERE status = 'DOWNLOADING'")
     suspend fun resetInterruptedDownloads()
 
-    @Query("DELETE FROM download_tasks WHERE taskId = :taskId")
-    suspend fun deleteTask(taskId: String)
-
-    @Query("DELETE FROM download_tasks WHERE status IN ('COMPLETED', 'CANCELED')")
-    suspend fun clearFinishedTasks()
-
-    @Query("SELECT * FROM download_tasks WHERE status IN ('QUEUED', 'DOWNLOADING') ORDER BY createdAt ASC")
-    suspend fun getActiveTasks(): List<DownloadTaskEntity>
-
-    @Query("UPDATE download_tasks SET targetPlaylistId = :playlistId WHERE taskId = :taskId AND targetPlaylistId = 0")
-    suspend fun setTaskTargetPlaylistIfUnset(taskId: String, playlistId: Long)
-
-    // --- Surveillance (Watched Playlists & Artists) ---
-    @Query("SELECT * FROM watch_entries ORDER BY createdAt DESC")
-    fun observeWatchedEntries(): Flow<List<WatchEntryEntity>>
-
-    @Query("SELECT * FROM watch_entries ORDER BY createdAt DESC")
-    suspend fun getAllWatches(): List<WatchEntryEntity>
-
-    @Query("SELECT * FROM watch_entries WHERE sourceUrl = :sourceUrl LIMIT 1")
-    suspend fun findWatchByUrl(sourceUrl: String): WatchEntryEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertWatchEntry(watch: WatchEntryEntity): Long
-
     @Query(
-        "UPDATE watch_entries SET lastKnownCount = :count, lastCheckedAt = :checkedAt, coverUrl = :coverUrl WHERE watchId = :watchId"
+        """
+        UPDATE queue_tasks
+        SET status = 'QUEUED', progress = 0, statusDetail = 'Nouvel essai…',
+            errorMessage = '', audioOverride = :audioOverride, updatedAt = :now
+        WHERE taskId = :taskId
+        """
     )
-    suspend fun updateWatchCheckStatus(
-        watchId: Long,
-        count: Int,
-        checkedAt: Long = System.currentTimeMillis(),
-        coverUrl: String = ""
-    )
+    suspend fun retryQueueTask(taskId: String, audioOverride: String = "", now: Long = System.currentTimeMillis())
 
-    @Query("DELETE FROM watch_entries WHERE watchId = :watchId")
-    suspend fun deleteWatchEntry(watchId: Long)
+    @Query("UPDATE queue_tasks SET status = 'QUEUED', progress = 0, statusDetail = 'Nouvel essai…', errorMessage = '' WHERE status = 'FAILED'")
+    suspend fun retryAllFailedTasks()
 
-    // --- Podcasts ---
-    @Query("SELECT * FROM podcast_subscriptions ORDER BY addedAt DESC")
-    fun observePodcastSubscriptions(): Flow<List<PodcastSubscriptionEntity>>
+    @Query("DELETE FROM queue_tasks WHERE taskId = :taskId")
+    suspend fun deleteQueueTask(taskId: String)
+
+    @Query("DELETE FROM queue_tasks WHERE status IN ('COMPLETED', 'CANCELED')")
+    suspend fun clearFinishedQueueTasks()
+
+    // --- Watch / Monitor ---
+    @Query("SELECT * FROM watch_items ORDER BY createdAt DESC")
+    fun observeWatchItems(): Flow<List<WatchItemEntity>>
+
+    @Query("SELECT * FROM watch_items ORDER BY createdAt DESC")
+    suspend fun getAllWatchItems(): List<WatchItemEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertPodcastSubscription(sub: PodcastSubscriptionEntity)
+    suspend fun upsertWatchItem(item: WatchItemEntity): Long
 
-    @Query("DELETE FROM podcast_subscriptions WHERE feedUrl = :feedUrl")
-    suspend fun deletePodcastSubscription(feedUrl: String)
+    @Query("DELETE FROM watch_items WHERE watchId = :watchId")
+    suspend fun deleteWatchItem(watchId: Long)
+
+    // --- Podcast Subscriptions ---
+    @Query("SELECT * FROM podcast_subs ORDER BY addedAt DESC")
+    fun observePodcastSubs(): Flow<List<PodcastSubEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPodcastSub(sub: PodcastSubEntity)
+
+    @Query("DELETE FROM podcast_subs WHERE feedUrl = :feedUrl")
+    suspend fun deletePodcastSub(feedUrl: String)
 }
 
 @Database(
@@ -182,11 +219,11 @@ interface LibraryDao {
         TrackEntity::class,
         PlaylistEntity::class,
         PlaylistTrackCrossRef::class,
-        DownloadTaskEntity::class,
-        WatchEntryEntity::class,
-        PodcastSubscriptionEntity::class
+        QueueTaskEntity::class,
+        WatchItemEntity::class,
+        PodcastSubEntity::class
     ],
-    version = 3,
+    version = 1,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -196,59 +233,13 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var instance: AppDatabase? = null
 
-        val MIGRATION_1_2 = object : Migration(1, 2) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE tracks ADD COLUMN releaseCategory TEXT NOT NULL DEFAULT ''")
-                db.execSQL("ALTER TABLE download_tasks ADD COLUMN releaseCategory TEXT NOT NULL DEFAULT 'single'")
-                db.execSQL("ALTER TABLE playlists ADD COLUMN coverUrl TEXT NOT NULL DEFAULT ''")
-                db.execSQL("ALTER TABLE playlists ADD COLUMN sourceUrl TEXT NOT NULL DEFAULT ''")
-            }
-        }
-
-        val MIGRATION_2_3 = object : Migration(2, 3) {
-            override fun migrate(db: SupportSQLiteDatabase) {
-                db.execSQL("ALTER TABLE playlists ADD COLUMN expectedCount INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE download_tasks ADD COLUMN targetPlaylistId INTEGER NOT NULL DEFAULT 0")
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS `watch_entries` (
-                        `watchId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
-                        `kind` TEXT NOT NULL,
-                        `name` TEXT NOT NULL,
-                        `sourceUrl` TEXT NOT NULL,
-                        `coverUrl` TEXT NOT NULL,
-                        `lastKnownCount` INTEGER NOT NULL,
-                        `lastCheckedAt` INTEGER NOT NULL,
-                        `createdAt` INTEGER NOT NULL
-                    )
-                    """.trimIndent()
-                )
-                db.execSQL(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_watch_entries_sourceUrl` ON `watch_entries` (`sourceUrl`)"
-                )
-                db.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS `podcast_subscriptions` (
-                        `feedUrl` TEXT NOT NULL,
-                        `title` TEXT NOT NULL,
-                        `author` TEXT NOT NULL,
-                        `artworkUrl` TEXT NOT NULL,
-                        `addedAt` INTEGER NOT NULL,
-                        PRIMARY KEY(`feedUrl`)
-                    )
-                    """.trimIndent()
-                )
-            }
-        }
-
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
-                    "loadtify_library.db"
+                    "loadtify_v3.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }
