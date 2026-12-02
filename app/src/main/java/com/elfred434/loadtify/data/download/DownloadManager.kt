@@ -1083,7 +1083,7 @@ class DownloadManager(
                 target = fallbackQuery,
                 formatSpec = "bestaudio/best",
                 outputTemplate = outputTemplate,
-                formatIdLogFile = null,
+                writeInfoJson = false,
                 cookiesFile = null,
                 useEjsSolver = false,
                 onProgress = onProgress
@@ -1121,14 +1121,13 @@ class DownloadManager(
 
         while (true) {
             cleanRawFiles(workFolder)
-            val fmtFile = File(workFolder, "format_id.txt").also { it.delete() }
             try {
                 runYtDlpDownload(
                     processId = processId,
                     target = target,
                     formatSpec = formatSpec,
                     outputTemplate = outputTemplate,
-                    formatIdLogFile = fmtFile,
+                    writeInfoJson = true,
                     cookiesFile = cookiesFile,
                     useEjsSolver = useEjsSolver,
                     onProgress = onProgress
@@ -1136,7 +1135,7 @@ class DownloadManager(
                 val rawFile = findDownloadedRawFile(workFolder) ?: error("Aucun flux audio reçu")
                 val probed = AudioProcessor.probeAudioFile(rawFile, ::runFfmpegWithOutput)
                 if (!probed.isReadable) {
-                    val badFmt = runCatching { fmtFile.readText().lines().firstOrNull()?.trim().orEmpty() }.getOrDefault("")
+                    val badFmt = readDownloadedFormatId(workFolder)
                     throw UnreadableStreamException(badFmt)
                 }
                 return rawFile
@@ -1159,6 +1158,12 @@ class DownloadManager(
         }
     }
 
+    private fun readDownloadedFormatId(workFolder: File): String = runCatching {
+        val infoFile = workFolder.listFiles()?.firstOrNull { it.name.endsWith(".info.json") } ?: return ""
+        val txt = infoFile.readText()
+        Regex(""""format_id"\s*:\s*"([^"]+)"""").find(txt)?.groupValues?.get(1).orEmpty()
+    }.getOrDefault("")
+
     private fun cleanRawFiles(workFolder: File) {
         workFolder.listFiles()?.filter { it.name.startsWith("raw.") }?.forEach { it.delete() }
     }
@@ -1168,7 +1173,7 @@ class DownloadManager(
         target: String,
         formatSpec: String,
         outputTemplate: String,
-        formatIdLogFile: File?,
+        writeInfoJson: Boolean,
         cookiesFile: File?,
         useEjsSolver: Boolean,
         onProgress: (Float) -> Unit
@@ -1180,8 +1185,8 @@ class DownloadManager(
             addOption("--concurrent-fragments", "4")
             addOption("--socket-timeout", "20")
             addOption("--retries", "2")
-            if (formatIdLogFile != null) {
-                addOption("--print-to-file", "%(format_id)s", formatIdLogFile.absolutePath)
+            if (writeInfoJson) {
+                addOption("--write-info-json")
             }
             if (useEjsSolver) {
                 addOption("--extractor-args", "youtube:player_client=tv,mweb,ios,android")
@@ -1206,6 +1211,7 @@ class DownloadManager(
                     it.name.startsWith("raw.") &&
                     !it.name.endsWith(".part") &&
                     !it.name.endsWith(".ytdl") &&
+                    !it.name.endsWith(".json") &&
                     it.length() > 8_192L
             }
             ?.maxByOrNull { it.length() }
