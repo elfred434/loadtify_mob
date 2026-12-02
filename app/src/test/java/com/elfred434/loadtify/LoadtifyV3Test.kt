@@ -219,10 +219,10 @@ class LoadtifyV3Test {
         assertFalse(DownloadManager.isPageReloadError(RuntimeException("ERROR: Video unavailable")))
 
         val spec1 = DownloadManager.excludeFormatFromSpec("bestaudio/best", listOf("251"))
-        assertEquals("(bestaudio/best)[format_id!='251']", spec1)
+        assertEquals("bestaudio[format_id!='251']/best[format_id!='251']", spec1)
 
         val spec2 = DownloadManager.excludeFormatFromSpec("bestaudio/best", listOf("251", "140"))
-        assertEquals("(bestaudio/best)[format_id!='251'][format_id!='140']", spec2)
+        assertEquals("bestaudio[format_id!='251'][format_id!='140']/best[format_id!='251'][format_id!='140']", spec2)
     }
 
     @Test
