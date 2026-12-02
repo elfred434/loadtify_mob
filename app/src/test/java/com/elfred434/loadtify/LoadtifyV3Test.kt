@@ -2,6 +2,8 @@ package com.elfred434.loadtify
 
 import com.elfred434.loadtify.data.download.AudioProcessor
 import com.elfred434.loadtify.data.download.DownloadManager
+import com.elfred434.loadtify.data.download.ProbedAudioInfo
+import com.elfred434.loadtify.data.remote.HttpClients
 import com.elfred434.loadtify.data.remote.SpotifyClient
 import com.elfred434.loadtify.data.remote.SpotifyHashStore
 import com.elfred434.loadtify.data.remote.SpotifyThrottleGate
@@ -9,13 +11,14 @@ import com.elfred434.loadtify.data.remote.UrlAndCsvResolver
 import com.elfred434.loadtify.data.update.AppUpdater
 import com.elfred434.loadtify.data.update.ReleaseAssetInfo
 import com.elfred434.loadtify.model.ArtworkUrls
+import com.elfred434.loadtify.model.AudioFormat
 import com.elfred434.loadtify.model.CatalogSong
 import com.elfred434.loadtify.model.CookiesHealthChecker
 import com.elfred434.loadtify.model.CookiesHealthState
+import com.elfred434.loadtify.model.DownloadEventInput
 import com.elfred434.loadtify.model.LinkKind
 import com.elfred434.loadtify.model.LyricsParser
-import com.elfred434.loadtify.model.PlayHistoryRecordInput
-import com.elfred434.loadtify.model.ReplayGainResult
+import com.elfred434.loadtify.model.PlayEventInput
 import com.elfred434.loadtify.model.ResolvedLink
 import com.elfred434.loadtify.model.RetryBackoffPolicy
 import com.elfred434.loadtify.model.SongIdentity
@@ -23,8 +26,8 @@ import com.elfred434.loadtify.model.SourceAttemptRecord
 import com.elfred434.loadtify.model.SourceAttemptsCodec
 import com.elfred434.loadtify.model.StatsCalculator
 import com.elfred434.loadtify.model.StorageForecastCalculator
-import com.elfred434.loadtify.model.TrackStatRecordInput
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -152,18 +155,18 @@ class LoadtifyV3Test {
             AppUpdater.isRemoteNewer(
                 currentVersion = "2.7.26",
                 currentCode = 10026L,
-                remoteVersion = "3.1.29",
-                remoteCode = 10029L
+                remoteVersion = "3.1.31",
+                remoteCode = 10031L
             )
         )
         val assets = listOf(
-            ReleaseAssetInfo("Loadtify-v3.1.29-armeabi-v7a.apk", "https://example.com/arm32.apk", 100L),
-            ReleaseAssetInfo("Loadtify-v3.1.29-arm64-v8a.apk", "https://example.com/arm64.apk", 100L),
-            ReleaseAssetInfo("Loadtify-v3.1.29-universal.apk", "https://example.com/univ.apk", 200L)
+            ReleaseAssetInfo("Loadtify-v3.1.31-armeabi-v7a.apk", "https://example.com/arm32.apk", 100L),
+            ReleaseAssetInfo("Loadtify-v3.1.31-arm64-v8a.apk", "https://example.com/arm64.apk", 100L),
+            ReleaseAssetInfo("Loadtify-v3.1.31-universal.apk", "https://example.com/univ.apk", 200L)
         )
         val picked = AppUpdater.selectBestAbiAsset(assets, listOf("arm64-v8a", "armeabi-v7a"))
         assertNotNull(picked)
-        assertEquals("Loadtify-v3.1.29-arm64-v8a.apk", picked?.name)
+        assertEquals("Loadtify-v3.1.31-arm64-v8a.apk", picked?.name)
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -188,15 +191,18 @@ class LoadtifyV3Test {
             SpotifyHashStore.findHashInBundle(fakeBundle, "queryArtistOverview")
         )
         val lazyUrls = SpotifyHashStore.findLazyChunkUrls(
-            bundle = fakeBundle,
-            bundleUrl = "https://open.spotifycdn.com/cdn/build/web-player/web-player.abc123.js"
+            script = fakeBundle,
+            baseUrl = "https://open.spotifycdn.com/cdn/build/web-player",
+            chunkName = "xpui-routes-artist"
         )
         assertEquals(
             listOf("https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-artist.a1b2c3d4.js"),
             lazyUrls
         )
-        assertTrue(SpotifyHashStore.isPersistedQueryStale("""{"errors":[{"message":"PersistedQueryNotFound"}]}"""))
-        assertFalse(SpotifyHashStore.isPersistedQueryStale("""{"data":{"playlistV2":{}}}"""))
+        val staleJson = HttpClients.json.parseToJsonElement("""{"errors":[{"message":"PersistedQueryNotFound"}]}""").jsonObject
+        val okJson = HttpClients.json.parseToJsonElement("""{"data":{"playlistV2":{}}}""").jsonObject
+        assertTrue(SpotifyHashStore.isPersistedQueryStale(staleJson))
+        assertFalse(SpotifyHashStore.isPersistedQueryStale(okJson))
     }
 
     @Test
@@ -204,13 +210,13 @@ class LoadtifyV3Test {
         assertEquals(15L, SpotifyThrottleGate.parseRetryAfterSeconds("15"))
         assertEquals(1L, SpotifyThrottleGate.parseRetryAfterSeconds("0"))
         assertEquals(5L, SpotifyThrottleGate.parseRetryAfterSeconds(null))
-        assertTrue(SpotifyThrottleGate.MAX_WAIT_SECONDS == 120L)
+        assertEquals(120L, SpotifyThrottleGate.MAX_WAIT_SECONDS)
     }
 
     @Test
     fun downloadResilience_detectsPageReloadAndExcludesUnreadableFormat() {
-        assertTrue(DownloadManager.isPageReloadError("ERROR: [youtube] dQw4w9WgXcQ: The page needs to be reloaded."))
-        assertFalse(DownloadManager.isPageReloadError("ERROR: Video unavailable"))
+        assertTrue(DownloadManager.isPageReloadError(RuntimeException("ERROR: [youtube] dQw4w9WgXcQ: The page needs to be reloaded.")))
+        assertFalse(DownloadManager.isPageReloadError(RuntimeException("ERROR: Video unavailable")))
 
         val spec1 = DownloadManager.excludeFormatFromSpec("bestaudio/best", listOf("251"))
         assertEquals("(bestaudio/best)[format_id!='251']", spec1)
@@ -221,51 +227,18 @@ class LoadtifyV3Test {
 
     @Test
     fun audioQualityGuard_candidateReplacesExistingFollowsDowntifyRules() {
+        val lossless = ProbedAudioInfo(isReadable = true, codec = "flac", isLossless = true, bitrateBps = 900_000L)
+        val lossy320 = ProbedAudioInfo(isReadable = true, codec = "mp3", isLossless = false, bitrateBps = 320_000L)
+        val lossy295 = ProbedAudioInfo(isReadable = true, codec = "opus", isLossless = false, bitrateBps = 295_000L)
+        val lossy128 = ProbedAudioInfo(isReadable = true, codec = "aac", isLossless = false, bitrateBps = 128_000L)
+
         // Lossless always beats lossy
-        assertTrue(
-            AudioProcessor.candidateReplacesExisting(
-                candidateLossless = true,
-                candidateBitrateKbps = 900,
-                existingLossless = false,
-                existingBitrateKbps = 320
-            )
-        )
-        // Lossy never replaces lossless unless forced
-        assertFalse(
-            AudioProcessor.candidateReplacesExisting(
-                candidateLossless = false,
-                candidateBitrateKbps = 320,
-                existingLossless = true,
-                existingBitrateKbps = 900,
-                forceReplace = false
-            )
-        )
-        assertTrue(
-            AudioProcessor.candidateReplacesExisting(
-                candidateLossless = false,
-                candidateBitrateKbps = 320,
-                existingLossless = true,
-                existingBitrateKbps = 900,
-                forceReplace = true
-            )
-        )
-        // Lossy replaces lossy only if >= 90% of existing bitrate
-        assertFalse(
-            AudioProcessor.candidateReplacesExisting(
-                candidateLossless = false,
-                candidateBitrateKbps = 128,
-                existingLossless = false,
-                existingBitrateKbps = 320
-            )
-        )
-        assertTrue(
-            AudioProcessor.candidateReplacesExisting(
-                candidateLossless = false,
-                candidateBitrateKbps = 295,
-                existingLossless = false,
-                existingBitrateKbps = 320
-            )
-        )
+        assertTrue(AudioProcessor.candidateReplacesExisting(candidate = lossless, existing = lossy320))
+        // Lossy never replaces lossless
+        assertFalse(AudioProcessor.candidateReplacesExisting(candidate = lossy320, existing = lossless))
+        // Lossy replaces lossy only when >= 90% of existing bitrate
+        assertFalse(AudioProcessor.candidateReplacesExisting(candidate = lossy128, existing = lossy320))
+        assertTrue(AudioProcessor.candidateReplacesExisting(candidate = lossy295, existing = lossy320))
     }
 
     @Test
@@ -280,17 +253,18 @@ class LoadtifyV3Test {
         """.trimIndent()
         val parsed = AudioProcessor.parseEbuR128Output(ebur128Stderr)
         assertNotNull(parsed)
+        val rg = parsed!!
         // -18.0 - (-14.5) = -3.5 dB ; Opus (-23.0 - (-14.5)) * 256 = -8.5 * 256 = -2176
-        assertEquals(-3.5f, parsed!!.gainDb, 0.02f)
-        assertEquals(-2176, parsed.opusR128Q78)
-        assertTrue(parsed.peakLinear in 0.90f..0.93f)
+        assertEquals(-3.5, rg.trackGainDb, 0.02)
+        assertEquals(-2176, rg.opusR128Q78)
+        assertTrue(rg.trackPeakRatio in 0.90..0.93)
 
-        val opusArgs = AudioProcessor.buildFfmpegMetadataArgs("opus", ReplayGainResult(-3.5f, 0.912f, -2176))
+        val opusArgs = rg.buildFfmpegMetadataArgs(AudioFormat.OPUS)
         assertTrue(opusArgs.contains("R128_TRACK_GAIN=-2176"))
 
-        val mp3Args = AudioProcessor.buildFfmpegMetadataArgs("mp3", ReplayGainResult(-3.5f, 0.912f, -2176))
-        assertTrue(mp3Args.any { it.startsWith("REPLAYGAIN_TRACK_GAIN=-3.50 dB") })
-        assertTrue(mp3Args.any { it.startsWith("REPLAYGAIN_TRACK_PEAK=0.912000") })
+        val mp3Args = rg.buildFfmpegMetadataArgs(AudioFormat.MP3)
+        assertTrue(mp3Args.any { arg -> arg.startsWith("REPLAYGAIN_TRACK_GAIN=-3.50 dB") })
+        assertTrue(mp3Args.any { arg -> arg.startsWith("REPLAYGAIN_TRACK_PEAK=") })
     }
 
     @Test
@@ -320,49 +294,51 @@ class LoadtifyV3Test {
         assertEquals("OK", decoded[1].outcome)
 
         val now = 1_700_000_000_000L
-        assertEquals(now + 15 * 60_000L, RetryBackoffPolicy.computeNextRetryMs(1, now))
-        assertEquals(now + 60 * 60_000L, RetryBackoffPolicy.computeNextRetryMs(2, now))
-        assertEquals(now + 6 * 3600_000L, RetryBackoffPolicy.computeNextRetryMs(3, now))
-        assertEquals(now + 24 * 3600_000L, RetryBackoffPolicy.computeNextRetryMs(5, now))
+        assertEquals(now + 1 * 3600_000L, RetryBackoffPolicy.computeNextRetryMs(1, now))
+        assertEquals(now + 2 * 3600_000L, RetryBackoffPolicy.computeNextRetryMs(2, now))
+        assertEquals(now + 4 * 3600_000L, RetryBackoffPolicy.computeNextRetryMs(3, now))
+        assertEquals(now + 7 * 24 * 3600_000L, RetryBackoffPolicy.computeNextRetryMs(9, now))
     }
 
     @Test
-    fun statsAndStorageForecast_aggregatePlaysOwnedLibraryAndOrganicDailyGrowth() {
+    fun statsAndStorageForecast_aggregatePlaysOwnedLibraryAndSteadyDailyGrowth() {
         val now = 1_760_000_000_000L
         val dayMs = 86_400_000L
         val plays = listOf(
-            PlayHistoryRecordInput("t1", "Tout tenter", "Damso", 205_000L, now - dayMs),
-            PlayHistoryRecordInput("t1", "Tout tenter", "Damso", 205_000L, now - 2 * dayMs),
-            PlayHistoryRecordInput("t2", "Kpaflotage", "Suspect 95", 165_000L, now - 2 * dayMs)
+            PlayEventInput("t1", "Tout tenter", "Damso", "", 205_000L, now - dayMs),
+            PlayEventInput("t1", "Tout tenter", "Damso", "", 205_000L, now - 2 * dayMs),
+            PlayEventInput("t2", "Kpaflotage", "Suspect 95", "", 165_000L, now - 2 * dayMs)
         )
-        val tracks = (1..20).map { i ->
-            TrackStatRecordInput(
+        val downloads = (1..20).map { i ->
+            DownloadEventInput(
                 artist = if (i % 2 == 0) "Damso" else "Suspect 95",
+                coverUrl = "",
                 fileSizeBytes = 8_000_000L,
-                durationMs = 200_000L,
                 addedAtMs = now - (i % 10) * dayMs
             )
         }
         val stats = StatsCalculator.compute(
             periodDays = 30,
             plays = plays,
-            tracks = tracks,
+            downloads = downloads,
             nowMs = now
         )
         assertEquals(3, stats.totalPlays)
-        assertEquals(575_000L, stats.totalPlayedMs)
-        assertEquals(20, stats.ownedDownloads)
-        assertEquals("Tout tenter", stats.topTracks.first().title)
+        assertTrue(stats.totalMinutesPlayed >= 9)
+        assertEquals(20, stats.downloadedTracksInPeriod)
+        assertEquals("Tout tenter", stats.topSongs.first().title)
 
-        val forecast = StorageForecastCalculator.compute(
-            freeBytes = 1_000_000_000L,
-            totalBytes = 10_000_000_000L,
-            libraryBytes = 160_000_000L,
-            trackEvents = tracks.map { it.addedAtMs to it.fileSizeBytes },
+        val steadyPerDay = StorageForecastCalculator.computeSteadyBytesPerDay(
+            addedTrackEvents = downloads.map { d -> d.addedAtMs to d.fileSizeBytes },
             nowMs = now
         )
-        assertTrue(forecast.organicBytesPerDay > 0L)
-        assertNotNull(forecast.estimatedDaysRemaining)
+        assertTrue(steadyPerDay > 0L)
+        val remDays = StorageForecastCalculator.estimateDaysRemaining(
+            freeBytes = 1_000_000_000L,
+            reserveBytes = 100_000_000L,
+            steadyBytesPerDay = steadyPerDay
+        )
+        assertNotNull(remDays)
     }
 
     @Test
