@@ -25,10 +25,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
@@ -64,9 +66,6 @@ import com.elfred434.loadtify.ui.MainViewModel
 import com.elfred434.loadtify.ui.components.CoverArtwork
 import com.elfred434.loadtify.ui.components.PlaylistMosaicCover
 import com.elfred434.loadtify.ui.theme.DowntifyAccent
-import com.elfred434.loadtify.ui.theme.DowntifyBorder
-import com.elfred434.loadtify.ui.theme.DowntifySurface
-import com.elfred434.loadtify.ui.theme.DowntifySurfaceHigh
 import com.elfred434.loadtify.ui.theme.DowntifyTextSecondary
 
 @Composable
@@ -79,17 +78,21 @@ fun HomeScreen(
     onOpenDiscover: () -> Unit,
     onOpenWatch: () -> Unit,
     onOpenPodcasts: () -> Unit,
+    onOpenStats: () -> Unit,
+    onOpenDoctor: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val tracks by vm.activeTracks.collectAsState()
     val playlists by vm.playlistsWithTracks.collectAsState()
+    val savedLinks by vm.savedLinks.collectAsState()
     val queueTasks by vm.queueTasks.collectAsState()
     val updateState by vm.updateState.collectAsState()
     val clipboard = LocalClipboardManager.current
 
     var quickUrl by remember { mutableStateOf("") }
     val activeDownloadCount = queueTasks.count { it.status == TaskState.DOWNLOADING || it.status == TaskState.QUEUED }
+    val visiblePlaylists = playlists.filter { !it.playlist.isHidden }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -134,15 +137,15 @@ fun HomeScreen(
             }
         }
 
-        // Quick URL Paste + CSV Import Card (Downtify Home + LinkView)
+        // Quick URL Paste + CSV Import Card
         item {
             Column(
                 modifier = Modifier
                     .padding(horizontal = 16.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(DowntifySurface)
-                    .border(1.dp, DowntifyBorder, RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -228,7 +231,7 @@ fun HomeScreen(
             }
         }
 
-        // Downtify Feature Hub Grid
+        // Downtify Feature Hub Grid (6 tiles: Charts, Watch, Stats, Doctor & Stockage, Podcasts, Corbeille)
         item {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                 Text("Explorer & Outils", style = MaterialTheme.typography.titleLarge)
@@ -252,9 +255,26 @@ fun HomeScreen(
                 Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     HubTile(
+                        icon = Icons.Rounded.BarChart,
+                        title = "Statistiques",
+                        subtitle = "Écoutes & activité",
+                        onClick = onOpenStats,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HubTile(
+                        icon = Icons.Rounded.HealthAndSafety,
+                        title = "Doctor & Disque",
+                        subtitle = "Audit, RG & stockage",
+                        onClick = onOpenDoctor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    HubTile(
                         icon = Icons.Rounded.Podcasts,
                         title = "Podcasts",
-                        subtitle = "Flux RSS & écoute",
+                        subtitle = "Flux RSS & reprise",
                         onClick = onOpenPodcasts,
                         modifier = Modifier.weight(1f)
                     )
@@ -269,8 +289,55 @@ fun HomeScreen(
             }
         }
 
-        // Playlists Section
-        if (playlists.isNotEmpty()) {
+        // Saved Streaming Links Carousel (PR #732)
+        if (savedLinks.isNotEmpty()) {
+            item {
+                Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                    Text(
+                        "Liens sauvegardés · Streaming",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(savedLinks, key = { it.url }) { link ->
+                            Column(
+                                modifier = Modifier
+                                    .width(136.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onResolveUrlAndOpenLink(link.url) }
+                                    .padding(4.dp)
+                            ) {
+                                PlaylistMosaicCover(
+                                    explicitCoverUrl = link.coverUrl,
+                                    mosaicModels = link.mosaicCovers,
+                                    size = 128.dp,
+                                    cornerRadius = 14.dp
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = link.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${link.provider.uppercase()} · ${link.trackCount} titres",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = DowntifyTextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Local Offline Playlists Section
+        if (visiblePlaylists.isNotEmpty()) {
             item {
                 Column(modifier = Modifier.padding(vertical = 6.dp)) {
                     Text(
@@ -282,7 +349,7 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(playlists, key = { it.playlist.playlistId }) { pl ->
+                        items(visiblePlaylists, key = { it.playlist.playlistId }) { pl ->
                             Column(
                                 modifier = Modifier
                                     .width(136.dp)
@@ -361,7 +428,7 @@ private fun HubTile(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(DowntifySurfaceHigh)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
             .clickable(onClick = onClick)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically

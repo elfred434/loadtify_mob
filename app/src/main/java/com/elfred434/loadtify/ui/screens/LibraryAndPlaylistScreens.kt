@@ -1,6 +1,5 @@
 package com.elfred434.loadtify.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,19 +17,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveCircleOutline
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -51,7 +53,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,14 +72,13 @@ import com.elfred434.loadtify.ui.components.PlaylistMosaicCover
 import com.elfred434.loadtify.ui.components.ReplaceAudioDialog
 import com.elfred434.loadtify.ui.theme.DowntifyAccent
 import com.elfred434.loadtify.ui.theme.DowntifyDanger
-import com.elfred434.loadtify.ui.theme.DowntifySurface
-import com.elfred434.loadtify.ui.theme.DowntifySurfaceHigh
 import com.elfred434.loadtify.ui.theme.DowntifyTextSecondary
 
 @Composable
 fun LibraryScreen(
     vm: MainViewModel,
     onOpenPlaylist: (Long) -> Unit,
+    onOpenSavedLink: (String) -> Unit,
     onOpenTrash: () -> Unit,
     onOpenSimilar: (String) -> Unit
 ) {
@@ -87,22 +87,22 @@ fun LibraryScreen(
     val albums by vm.localAlbums.collectAsState()
     val artists by vm.localArtists.collectAsState()
     val playlists by vm.playlistsWithTracks.collectAsState()
+    val savedLinks by vm.savedLinks.collectAsState()
     val trash by vm.trashTracks.collectAsState()
 
     var tab by remember { mutableIntStateOf(0) } // 0=Titres, 1=Albums, 2=Artistes, 3=Playlists, 4=Favoris
     var query by remember { mutableStateOf("") }
+    var showHiddenPlaylists by remember { mutableStateOf(false) }
     var albumKindFilter by remember { mutableStateOf<ReleaseKind?>(null) }
     var selectedLocalAlbum by remember { mutableStateOf<LocalAlbumGroup?>(null) }
     var selectedLocalArtist by remember { mutableStateOf<LocalArtistGroup?>(null) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
-    // Per-track action dialogs
     var trackForPlaylist by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForLyrics by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForMetadata by remember { mutableStateOf<TrackEntity?>(null) }
     var trackForAudioReplace by remember { mutableStateOf<TrackEntity?>(null) }
 
-    // Sub-screen drill-down for Local Album
     selectedLocalAlbum?.let { alb ->
         LocalGroupDetailView(
             title = alb.name,
@@ -121,7 +121,6 @@ fun LibraryScreen(
         return
     }
 
-    // Sub-screen drill-down for Local Artist
     selectedLocalArtist?.let { art ->
         LocalGroupDetailView(
             title = art.name,
@@ -138,6 +137,8 @@ fun LibraryScreen(
         )
         return
     }
+
+    val unhiddenPlaylistsCount = playlists.count { !it.playlist.isHidden }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -166,7 +167,7 @@ fun LibraryScreen(
                     "Titres (${tracks.size})",
                     "Albums (${albums.size})",
                     "Artistes (${artists.size})",
-                    "Playlists (${playlists.size})",
+                    "Playlists (${unhiddenPlaylistsCount + savedLinks.size})",
                     "Favoris (${liked.size})"
                 )
                 itemsIndexed(tabs) { idx, label ->
@@ -226,7 +227,8 @@ fun LibraryScreen(
                             onEditMetadata = { trackForMetadata = track },
                             onReplaceAudio = { trackForAudioReplace = track },
                             onFindSimilar = { onOpenSimilar(track.artist) },
-                            onMoveToTrash = { vm.moveTrackToTrash(track) }
+                            onMoveToTrash = { vm.moveTrackToTrash(track) },
+                            trailingExtraLabel = if (track.hasReplayGain) "RG" else null
                         )
                     }
                 }
@@ -304,8 +306,13 @@ fun LibraryScreen(
                     }
                 }
                 3 -> {
+                    val hiddenCount = playlists.count { it.playlist.isHidden }
                     item {
-                        Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Button(
                                 onClick = { showCreatePlaylistDialog = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = DowntifyAccent, contentColor = Color.Black)
@@ -314,10 +321,26 @@ fun LibraryScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Nouvelle playlist", fontWeight = FontWeight.Bold)
                             }
+                            if (hiddenCount > 0) {
+                                FilterChip(
+                                    selected = showHiddenPlaylists,
+                                    onClick = { showHiddenPlaylists = !showHiddenPlaylists },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (showHiddenPlaylists) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                            null,
+                                            Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = { Text("Masquées ($hiddenCount)") }
+                                )
+                            }
                         }
                     }
+
                     val visiblePlaylists = playlists.filter {
-                        query.isBlank() || it.playlist.name.contains(query, true)
+                        (showHiddenPlaylists || !it.playlist.isHidden) &&
+                            (query.isBlank() || it.playlist.name.contains(query, true))
                     }
                     items(visiblePlaylists, key = { it.playlist.playlistId }) { pl ->
                         Row(
@@ -335,7 +358,10 @@ fun LibraryScreen(
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(pl.playlist.name, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (pl.playlist.isHidden) "${pl.playlist.name} (masquée)" else pl.playlist.name,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
                                 val countText = if (pl.playlist.expectedCount > pl.tracks.size) {
                                     "${pl.tracks.size} / ${pl.playlist.expectedCount} titres disponibles"
                                 } else {
@@ -348,6 +374,54 @@ fun LibraryScreen(
                             }
                         }
                     }
+
+                    // Saved Links for instant streaming (`SavedLinks.vue`, PR #732)
+                    val visibleSaved = savedLinks.filter {
+                        query.isBlank() || it.title.contains(query, true) || it.subtitle.contains(query, true)
+                    }
+                    if (visibleSaved.isNotEmpty()) {
+                        item {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Bookmark, null, tint = DowntifyAccent, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Liens sauvegardés · Streaming (${visibleSaved.size})",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                        }
+                        items(visibleSaved, key = { "saved_${it.url}" }) { link ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenSavedLink(link.url) }
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PlaylistMosaicCover(
+                                    explicitCoverUrl = link.coverUrl,
+                                    mosaicModels = link.mosaicCovers,
+                                    size = 54.dp,
+                                    cornerRadius = 10.dp
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(link.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${link.provider.uppercase()} · ${link.trackCount} titres · Sans téléchargement",
+                                        fontSize = 12.sp,
+                                        color = DowntifyTextSecondary
+                                    )
+                                }
+                                IconButton(onClick = { vm.removeSavedLink(link.url) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Retirer", tint = DowntifyTextSecondary)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -357,7 +431,7 @@ fun LibraryScreen(
         var name by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreatePlaylistDialog = false },
-            containerColor = DowntifySurface,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Nouvelle playlist") },
             text = {
                 OutlinedTextField(
@@ -499,13 +573,31 @@ fun LocalPlaylistDetailScreen(
 ) {
     val playlists by vm.playlistsWithTracks.collectAsState()
     val plWithTracks = playlists.firstOrNull { it.playlist.playlistId == playlistId }
+    var showRenameDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Retour")
             }
-            Text(plWithTracks?.playlist?.name ?: "Playlist", style = MaterialTheme.typography.titleLarge)
+            Text(
+                plWithTracks?.playlist?.name ?: "Playlist",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (plWithTracks != null) {
+                IconButton(onClick = { showRenameDialog = true }) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Renommer")
+                }
+                IconButton(onClick = { vm.togglePlaylistHidden(plWithTracks.playlist) }) {
+                    Icon(
+                        if (plWithTracks.playlist.isHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        contentDescription = "Masquer / Afficher"
+                    )
+                }
+            }
         }
 
         if (plWithTracks == null) return
@@ -533,6 +625,7 @@ fun LocalPlaylistDetailScreen(
                         buildString {
                             append("${tracks.size} titres")
                             if (pl.m3uPath.isNotBlank()) append(" · M3U synchronisé")
+                            if (pl.isHidden) append(" · Masquée")
                         },
                         color = DowntifyTextSecondary
                     )
@@ -590,6 +683,35 @@ fun LocalPlaylistDetailScreen(
                     }
                 }
             }
+        }
+
+        if (showRenameDialog) {
+            var draft by remember { mutableStateOf(pl.name) }
+            AlertDialog(
+                onDismissRequest = { showRenameDialog = false },
+                containerColor = MaterialTheme.colorScheme.surface,
+                title = { Text("Renommer la playlist") },
+                text = {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            vm.renamePlaylist(pl.playlistId, draft)
+                            showRenameDialog = false
+                        }
+                    ) {
+                        Text("Enregistrer", color = DowntifyAccent)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showRenameDialog = false }) { Text("Annuler") }
+                }
+            )
         }
     }
 }

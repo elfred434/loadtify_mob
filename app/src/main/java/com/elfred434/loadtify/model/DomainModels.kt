@@ -1,7 +1,29 @@
 package com.elfred434.loadtify.model
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.text.Normalizer
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToLong
+
+enum class AppThemeMode(val id: String, val label: String) {
+    DARK("dark", "Sombre (Downtify)"),
+    GREY("grey", "Gris Ardoise"),
+    AMOLED("amoled", "Noir AMOLED");
+
+    companion object {
+        fun fromId(value: String?): AppThemeMode =
+            entries.firstOrNull { it.id.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: DARK
+    }
+}
 
 enum class AudioFormat(
     val extension: String,
@@ -387,5 +409,411 @@ object LyricsParser {
             }
         }
         return out.sortedBy { it.timeMs }
+    }
+}
+
+/**
+ * Port of Downtify PR #725 (`FailedBySource.vue` + per-source attempt diagnostics):
+ * Records what each audio provider attempted on a track so the Queue screen shows exact breakdown.
+ */
+@Serializable
+data class SourceAttemptRecord(
+    val source: String,
+    val outcome: String, // "OK", "SKIPPED", "FAILED"
+    val detail: String
+)
+
+object SourceAttemptsCodec {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    fun encode(records: List<SourceAttemptRecord>): String =
+        if (records.isEmpty()) "" else runCatching { json.encodeToString(records) }.getOrDefault("")
+
+    fun decode(raw: String): List<SourceAttemptRecord> =
+        if (raw.isBlank()) emptyList() else runCatching { json.decodeFromString<List<SourceAttemptRecord>>(raw) }.getOrDefault(emptyList())
+}
+
+/**
+ * Port of Downtify PR #707 (`youtube_cookies` signed-out & expiry notification):
+ * Inspects Netscape `cookies.txt` content without ever logging cookie values.
+ */
+enum class CookiesHealthState {
+    NOT_CONFIGURED,
+    VALID_AUTHENTICATED,
+    SIGNED_OUT,
+    EXPIRED
+}
+
+data class CookiesHealthReport(
+    val state: CookiesHealthState,
+    val messageFr: String
+)
+
+object CookiesHealthChecker {
+    private val AUTH_COOKIE_NAMES = setOf(
+        "SAPISID",
+        "__Secure-1PSID",
+        "__Secure-3PSID",
+        "__Secure-1PAPISID",
+        "__Secure-3PAPISID",
+        "SID",
+        "LOGIN_INFO"
+    )
+
+    fun inspect(cookiesTxt: String, nowEpochSec: Long = System.currentTimeMillis() / 1000L): CookiesHealthReport {
+        val trimmed = cookiesTxt.trim()
+        if (trimmed.isEmpty()) {
+            return CookiesHealthReport(
+                state = CookiesHealthState.NOT_CONFIGURED,
+                messageFr = "Aucun fichier cookies.txt configuré (optionnel)."
+            )
+        }
+        var youtubeLines = 0
+        var foundAuth = 0
+        var validAuth = 0
+        for (rawLine in trimmed.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || (line.startsWith("#") && !line.startsWith("#HttpOnly_"))) continue
+            val normalized = line.removePrefix("#HttpOnly_")
+            val cols = normalized.split('\t')
+            if (cols.size < 7) continue
+            val domain = cols[0].lowercase()
+            if (!domain.contains("youtube.com") && !domain.contains("google.com")) continue
+            youtubeLines++
+            val expiry = cols[4].trim().toLongOrNull() ?: 0L
+            val name = cols[5].trim()
+            val value = cols[6].trim()
+            if (name in AUTH_COOKIE_NAMES && value.isNotEmpty() && value != "EXPIRED") {
+                foundAuth++
+                if (expiry == 0L || expiry > nowEpochSec) {
+                    validAuth++
+                }
+            }
+        }
+        return when {
+            youtubeLines == 0 -> CookiesHealthReport(
+                state = CookiesHealthState.SIGNED_OUT,
+                messageFr = "Format cookies.txt invalide ou aucun domaine youtube.com/google.com détecté."
+            )
+            foundAuth == 0 -> CookiesHealthReport(
+                state = CookiesHealthState.SIGNED_OUT,
+                messageFr = "Session YouTube déconnectée dans cookies.txt (aucun jeton SID/SAPISID actif)."
+            )
+            validAuth == 0 -> CookiesHealthReport(
+                state = CookiesHealthState.EXPIRED,
+                messageFr = "Les cookies d'authentification YouTube ont expiré — exportez un nouveau cookies.txt."
+            )
+            else -> CookiesHealthReport(
+                state = CookiesHealthState.VALID_AUTHENTICATED,
+                messageFr = "Cookies YouTube authentifiés et valides ($validAuth jetons actifs)."
+            )
+        }
+    }
+}
+
+/**
+ * Port of Downtify PR #726 (`downtify/retry_backoff.py`):
+ * Exponential retry backoff for failing tracks (`1h -> 2h -> 4h -> ... -> max 7d`),
+ * reset immediately whenever `yt-dlp` updates.
+ */
+object RetryBackoffPolicy {
+    const val BASE_DELAY_MS = 60L * 60L * 1000L // 1 hour
+    const val MAX_DELAY_MS = 7L * 24L * 60L * 60L * 1000L // 7 days
+
+    fun computeNextRetryMs(failureCount: Int, nowMs: Long = System.currentTimeMillis()): Long {
+        if (failureCount <= 0) return nowMs
+        val shift = (failureCount - 1).coerceIn(0, 8)
+        val delay = min(BASE_DELAY_MS shl shift, MAX_DELAY_MS)
+        return nowMs + delay
+    }
+}
+
+/**
+ * Port of Downtify PR #738 (`downtify/storage_forecast.py`):
+ * Forecasts remaining days before storage reaches the safety floor, excluding one-off mass-import burst days.
+ */
+data class StorageForecastResult(
+    val freeBytes: Long,
+    val totalBytes: Long,
+    val libraryBytes: Long,
+    val streamCacheBytes: Long,
+    val trashBytes: Long,
+    val steadyBytesPerDay: Long,
+    val estimatedDaysRemaining: Int? // null when steady growth is negligible or > 3650 days
+)
+
+object StorageForecastCalculator {
+    fun computeSteadyBytesPerDay(
+        addedTrackEvents: List<Pair<Long, Long>>, // (addedAtMs, fileSizeBytes)
+        nowMs: Long = System.currentTimeMillis(),
+        windowDays: Int = 30,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long {
+        if (addedTrackEvents.isEmpty() || windowDays <= 0) return 0L
+        val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+        val cutoffDate = today.minusDays((windowDays - 1).toLong())
+
+        val dailyTotals = HashMap<LocalDate, Long>()
+        for ((ts, bytes) in addedTrackEvents) {
+            if (bytes <= 0L || ts <= 0L) continue
+            val d = Instant.ofEpochMilli(ts).atZone(zoneId).toLocalDate()
+            if (!d.isBefore(cutoffDate) && !d.isAfter(today)) {
+                dailyTotals[d] = (dailyTotals[d] ?: 0L) + bytes
+            }
+        }
+        if (dailyTotals.isEmpty()) return 0L
+
+        // Exclude one-off mass-import burst outliers (> 4x median active day when >= 3 active days exist)
+        val nonZero = dailyTotals.values.sorted()
+        val filteredTotal = if (nonZero.size >= 3) {
+            val median = nonZero[nonZero.size / 2]
+            val burstCap = median * 4L
+            dailyTotals.values.sumOf { min(it, burstCap) }
+        } else {
+            dailyTotals.values.sum()
+        }
+        return (filteredTotal.toDouble() / windowDays.toDouble()).roundToLong().coerceAtLeast(0L)
+    }
+
+    fun estimateDaysRemaining(
+        freeBytes: Long,
+        reserveBytes: Long,
+        steadyBytesPerDay: Long
+    ): Int? {
+        val usable = (freeBytes - reserveBytes).coerceAtLeast(0L)
+        if (steadyBytesPerDay < 256L * 1024L) return null // < 256 KB/day -> effectively unlimited
+        val days = (usable.toDouble() / steadyBytesPerDay.toDouble()).toInt()
+        return if (days > 3650) null else days
+    }
+}
+
+/**
+ * Port of Downtify PR #772 (`downtify/account_stats.py` + `StatsView.vue`):
+ * Pure timezone-aware calculation of listening & download statistics across 7d, 30d, 90d, 365d, or All-Time (0).
+ */
+data class StatsBucket(
+    val label: String,
+    val playCount: Int,
+    val minutesPlayed: Double,
+    val downloadsCount: Int
+)
+
+data class RankedStatItem(
+    val title: String,
+    val subtitle: String = "",
+    val artworkUrl: String = "",
+    val count: Int,
+    val secondaryLabel: String = ""
+)
+
+data class AccountStatsReport(
+    val periodDays: Int, // 7, 30, 90, 365, or 0 (all-time)
+    val bucketUnit: String, // "jour", "semaine", "mois"
+    val totalPlays: Int,
+    val totalMinutesPlayed: Int,
+    val downloadedTracksInPeriod: Int,
+    val downloadedBytesInPeriod: Long,
+    val buckets: List<StatsBucket>,
+    val topSongs: List<RankedStatItem>,
+    val topPlayedArtists: List<RankedStatItem>,
+    val topDownloadedArtists: List<RankedStatItem>
+)
+
+data class PlayEventInput(
+    val songKey: String,
+    val title: String,
+    val artist: String,
+    val coverUrl: String,
+    val durationPlayedMs: Long,
+    val playedAtMs: Long
+)
+
+data class DownloadEventInput(
+    val artist: String,
+    val coverUrl: String,
+    val fileSizeBytes: Long,
+    val addedAtMs: Long
+)
+
+object StatsCalculator {
+    val PERIODS = listOf(7, 30, 90, 365, 0)
+    private val DAY_FMT = DateTimeFormatter.ofPattern("dd/MM")
+    private val MONTH_FMT = DateTimeFormatter.ofPattern("MM/yy")
+
+    fun compute(
+        periodDays: Int,
+        plays: List<PlayEventInput>,
+        downloads: List<DownloadEventInput>,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): AccountStatsReport {
+        val cleanPeriod = if (periodDays in PERIODS) periodDays else 30
+        val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+
+        val startDate: LocalDate = if (cleanPeriod > 0) {
+            today.minusDays((cleanPeriod - 1).toLong())
+        } else {
+            val earliestMs = listOfNotNull(
+                plays.minOfOrNull { it.playedAtMs },
+                downloads.minOfOrNull { it.addedAtMs }
+            ).filter { it > 0L }.minOrNull()
+            if (earliestMs != null) {
+                Instant.ofEpochMilli(earliestMs).atZone(zoneId).toLocalDate()
+            } else {
+                today.minusDays(29)
+            }
+        }
+
+        val spanDays = ChronoUnit.DAYS.between(startDate, today).toInt().coerceAtLeast(1) + 1
+        val unit = when {
+            cleanPeriod in listOf(7, 30) || (cleanPeriod == 0 && spanDays <= 45) -> "jour"
+            cleanPeriod == 90 || (cleanPeriod == 0 && spanDays <= 180) -> "semaine"
+            else -> "mois"
+        }
+
+        val playsInWindow = plays.filter {
+            val d = Instant.ofEpochMilli(it.playedAtMs).atZone(zoneId).toLocalDate()
+            !d.isBefore(startDate) && !d.isAfter(today)
+        }
+        val downloadsInWindow = downloads.filter {
+            val d = Instant.ofEpochMilli(it.addedAtMs).atZone(zoneId).toLocalDate()
+            !d.isBefore(startDate) && !d.isAfter(today)
+        }
+
+        val buckets = buildBuckets(startDate, today, unit, playsInWindow, downloadsInWindow, zoneId)
+
+        val topSongs = playsInWindow
+            .groupBy { it.songKey.ifBlank { "${it.artist}|${it.title}".lowercase() } }
+            .values
+            .map { grp ->
+                val sample = grp.first()
+                val mins = (grp.sumOf { it.durationPlayedMs } / 60_000.0).toInt()
+                RankedStatItem(
+                    title = sample.title,
+                    subtitle = sample.artist,
+                    artworkUrl = grp.firstNotNullOfOrNull { it.coverUrl.takeIf(String::isNotBlank) }.orEmpty(),
+                    count = grp.size,
+                    secondaryLabel = if (mins > 0) "${mins} min" else ""
+                )
+            }
+            .sortedByDescending { it.count }
+            .take(10)
+
+        val topArtists = playsInWindow
+            .groupBy { SongIdentity.primaryArtistToken(it.artist).ifBlank { it.artist.lowercase() } }
+            .values
+            .map { grp ->
+                val sample = grp.first()
+                val display = sample.artist.substringBefore(",").trim().ifBlank { sample.artist }
+                val mins = (grp.sumOf { it.durationPlayedMs } / 60_000.0).toInt()
+                RankedStatItem(
+                    title = display,
+                    artworkUrl = grp.firstNotNullOfOrNull { it.coverUrl.takeIf(String::isNotBlank) }.orEmpty(),
+                    count = grp.size,
+                    secondaryLabel = "${mins} min"
+                )
+            }
+            .sortedByDescending { it.count }
+            .take(10)
+
+        val topDlArtists = downloadsInWindow
+            .groupBy { SongIdentity.primaryArtistToken(it.artist).ifBlank { it.artist.lowercase() } }
+            .values
+            .map { grp ->
+                val sample = grp.first()
+                val display = sample.artist.substringBefore(",").trim().ifBlank { sample.artist }
+                val mb = grp.sumOf { it.fileSizeBytes } / (1024.0 * 1024.0)
+                RankedStatItem(
+                    title = display,
+                    artworkUrl = grp.firstNotNullOfOrNull { it.coverUrl.takeIf(String::isNotBlank) }.orEmpty(),
+                    count = grp.size,
+                    secondaryLabel = "%.1f Mo".format(mb)
+                )
+            }
+            .sortedByDescending { it.count }
+            .take(10)
+
+        return AccountStatsReport(
+            periodDays = cleanPeriod,
+            bucketUnit = unit,
+            totalPlays = playsInWindow.size,
+            totalMinutesPlayed = (playsInWindow.sumOf { it.durationPlayedMs } / 60_000L).toInt(),
+            downloadedTracksInPeriod = downloadsInWindow.size,
+            downloadedBytesInPeriod = downloadsInWindow.sumOf { it.fileSizeBytes },
+            buckets = buckets,
+            topSongs = topSongs,
+            topPlayedArtists = topArtists,
+            topDownloadedArtists = topDlArtists
+        )
+    }
+
+    private fun buildBuckets(
+        startDate: LocalDate,
+        endDate: LocalDate,
+        unit: String,
+        plays: List<PlayEventInput>,
+        downloads: List<DownloadEventInput>,
+        zoneId: ZoneId
+    ): List<StatsBucket> {
+        val out = mutableListOf<StatsBucket>()
+        when (unit) {
+            "jour" -> {
+                var cur = startDate
+                while (!cur.isAfter(endDate)) {
+                    val dayPlays = plays.filter { Instant.ofEpochMilli(it.playedAtMs).atZone(zoneId).toLocalDate() == cur }
+                    val dayDls = downloads.count { Instant.ofEpochMilli(it.addedAtMs).atZone(zoneId).toLocalDate() == cur }
+                    out += StatsBucket(
+                        label = cur.format(DAY_FMT),
+                        playCount = dayPlays.size,
+                        minutesPlayed = dayPlays.sumOf { it.durationPlayedMs } / 60_000.0,
+                        downloadsCount = dayDls
+                    )
+                    cur = cur.plusDays(1)
+                }
+            }
+            "semaine" -> {
+                var cur = startDate
+                while (!cur.isAfter(endDate)) {
+                    val weekEnd = minOf(cur.plusDays(6), endDate)
+                    val wkPlays = plays.filter {
+                        val d = Instant.ofEpochMilli(it.playedAtMs).atZone(zoneId).toLocalDate()
+                        !d.isBefore(cur) && !d.isAfter(weekEnd)
+                    }
+                    val wkDls = downloads.count {
+                        val d = Instant.ofEpochMilli(it.addedAtMs).atZone(zoneId).toLocalDate()
+                        !d.isBefore(cur) && !d.isAfter(weekEnd)
+                    }
+                    out += StatsBucket(
+                        label = cur.format(DAY_FMT),
+                        playCount = wkPlays.size,
+                        minutesPlayed = wkPlays.sumOf { it.durationPlayedMs } / 60_000.0,
+                        downloadsCount = wkDls
+                    )
+                    cur = cur.plusDays(7)
+                }
+            }
+            else -> {
+                var cur = startDate.withDayOfMonth(1)
+                val endMonth = endDate.withDayOfMonth(1)
+                while (!cur.isAfter(endMonth)) {
+                    val mPlays = plays.filter {
+                        val d = Instant.ofEpochMilli(it.playedAtMs).atZone(zoneId).toLocalDate()
+                        d.year == cur.year && d.monthValue == cur.monthValue
+                    }
+                    val mDls = downloads.count {
+                        val d = Instant.ofEpochMilli(it.addedAtMs).atZone(zoneId).toLocalDate()
+                        d.year == cur.year && d.monthValue == cur.monthValue
+                    }
+                    out += StatsBucket(
+                        label = cur.format(MONTH_FMT),
+                        playCount = mPlays.size,
+                        minutesPlayed = mPlays.sumOf { it.durationPlayedMs } / 60_000.0,
+                        downloadsCount = mDls
+                    )
+                    cur = cur.plusMonths(1)
+                }
+            }
+        }
+        return out
     }
 }

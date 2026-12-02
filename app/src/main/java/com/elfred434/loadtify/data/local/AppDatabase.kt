@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -41,8 +43,20 @@ interface LibraryDao {
     @Query("UPDATE tracks SET playCount = playCount + 1 WHERE id = :id")
     suspend fun incrementPlayCount(id: String)
 
-    @Query("UPDATE tracks SET syncedLyrics = :synced, plainLyrics = :plain WHERE id = :id")
-    suspend fun updateLyrics(id: String, synced: String, plain: String)
+    @Query("UPDATE tracks SET syncedLyrics = :synced, plainLyrics = :plain, lrcPath = CASE WHEN :lrcPath != '' THEN :lrcPath ELSE lrcPath END WHERE id = :id")
+    suspend fun updateLyrics(id: String, synced: String, plain: String, lrcPath: String = "")
+
+    @Query("UPDATE tracks SET coverPath = :coverPath, remoteCoverUrl = CASE WHEN :remoteUrl != '' THEN :remoteUrl ELSE remoteCoverUrl END WHERE id = :id")
+    suspend fun updateTrackCover(id: String, coverPath: String, remoteUrl: String = "")
+
+    @Query(
+        """
+        UPDATE tracks
+        SET loudnessLufs = :lufs, replayGainDb = :gainDb, replayPeak = :peak, hasReplayGain = 1
+        WHERE id = :id
+        """
+    )
+    suspend fun updateTrackReplayGain(id: String, lufs: Double, gainDb: Double, peak: Double)
 
     @Query(
         """
@@ -97,6 +111,12 @@ interface LibraryDao {
     @Query("UPDATE playlists SET name = :name, updatedAt = :now WHERE playlistId = :playlistId")
     suspend fun renamePlaylist(playlistId: Long, name: String, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE playlists SET coverUrl = :coverUrl, updatedAt = :now WHERE playlistId = :playlistId")
+    suspend fun updatePlaylistCover(playlistId: Long, coverUrl: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE playlists SET isHidden = :hidden, updatedAt = :now WHERE playlistId = :playlistId")
+    suspend fun setPlaylistHidden(playlistId: Long, hidden: Boolean, now: Long = System.currentTimeMillis())
+
     @Query("UPDATE playlists SET m3uPath = :m3uPath, updatedAt = :now WHERE playlistId = :playlistId")
     suspend fun updatePlaylistM3uPath(playlistId: Long, m3uPath: String, now: Long = System.currentTimeMillis())
 
@@ -131,18 +151,21 @@ interface LibraryDao {
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId AND trackId = :trackId")
     suspend fun removeTrackFromPlaylist(playlistId: Long, trackId: String)
 
-    // --- Download Queue ---
+    // --- Download Queue & Still Missing ---
     @Query("SELECT * FROM queue_tasks ORDER BY createdAt DESC")
     fun observeQueueTasks(): Flow<List<QueueTaskEntity>>
 
     @Query("SELECT * FROM queue_tasks WHERE status IN ('QUEUED', 'DOWNLOADING') ORDER BY createdAt ASC")
     suspend fun getActiveQueueTasks(): List<QueueTaskEntity>
 
-    @Query("SELECT * FROM queue_tasks WHERE status = 'QUEUED' ORDER BY createdAt ASC LIMIT 1")
-    suspend fun nextQueuedTask(): QueueTaskEntity?
+    @Query("SELECT * FROM queue_tasks WHERE status = 'QUEUED' AND nextRetryAfterMs <= :now ORDER BY createdAt ASC LIMIT 1")
+    suspend fun nextQueuedTask(now: Long = System.currentTimeMillis()): QueueTaskEntity?
 
     @Query("SELECT * FROM queue_tasks WHERE taskId = :taskId LIMIT 1")
     suspend fun getQueueTaskById(taskId: String): QueueTaskEntity?
+
+    @Query("SELECT * FROM queue_tasks WHERE stillMissing = 1 AND status = 'FAILED'")
+    suspend fun getStillMissingTasks(): List<QueueTaskEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQueueTask(task: QueueTaskEntity)
@@ -154,7 +177,12 @@ interface LibraryDao {
         """
         UPDATE queue_tasks
         SET status = :status, progress = :progress, statusDetail = :detail,
-            errorMessage = :error, resultTrackId = :resultTrackId, updatedAt = :now
+            errorMessage = :error, resultTrackId = :resultTrackId,
+            sourceAttemptsJson = CASE WHEN :sourceAttemptsJson != '' THEN :sourceAttemptsJson ELSE sourceAttemptsJson END,
+            stillMissing = :stillMissing,
+            failureCount = :failureCount,
+            nextRetryAfterMs = :nextRetryAfterMs,
+            updatedAt = :now
         WHERE taskId = :taskId
         """
     )
@@ -165,6 +193,10 @@ interface LibraryDao {
         detail: String,
         error: String = "",
         resultTrackId: String = "",
+        sourceAttemptsJson: String = "",
+        stillMissing: Boolean = false,
+        failureCount: Int = 0,
+        nextRetryAfterMs: Long = 0L,
         now: Long = System.currentTimeMillis()
     )
 
@@ -175,14 +207,28 @@ interface LibraryDao {
         """
         UPDATE queue_tasks
         SET status = 'QUEUED', progress = 0, statusDetail = 'Nouvel essai…',
-            errorMessage = '', audioOverride = :audioOverride, updatedAt = :now
+            errorMessage = '', stillMissing = 0, nextRetryAfterMs = 0,
+            audioOverride = :audioOverride, updatedAt = :now
         WHERE taskId = :taskId
         """
     )
     suspend fun retryQueueTask(taskId: String, audioOverride: String = "", now: Long = System.currentTimeMillis())
 
-    @Query("UPDATE queue_tasks SET status = 'QUEUED', progress = 0, statusDetail = 'Nouvel essai…', errorMessage = '' WHERE status = 'FAILED'")
+    @Query(
+        """
+        UPDATE queue_tasks
+        SET status = 'QUEUED', progress = 0, statusDetail = 'Nouvel essai…',
+            errorMessage = '', stillMissing = 0, nextRetryAfterMs = 0
+        WHERE status = 'FAILED'
+        """
+    )
     suspend fun retryAllFailedTasks()
+
+    @Query("UPDATE queue_tasks SET nextRetryAfterMs = 0 WHERE status IN ('FAILED', 'QUEUED')")
+    suspend fun clearAllRetryBackoffs()
+
+    @Query("UPDATE queue_tasks SET stillMissing = 0 WHERE taskId = :taskId")
+    suspend fun dismissStillMissing(taskId: String)
 
     @Query("DELETE FROM queue_tasks WHERE taskId = :taskId")
     suspend fun deleteQueueTask(taskId: String)
@@ -203,7 +249,7 @@ interface LibraryDao {
     @Query("DELETE FROM watch_items WHERE watchId = :watchId")
     suspend fun deleteWatchItem(watchId: Long)
 
-    // --- Podcast Subscriptions ---
+    // --- Podcast Subscriptions & Episode Progress ---
     @Query("SELECT * FROM podcast_subs ORDER BY addedAt DESC")
     fun observePodcastSubs(): Flow<List<PodcastSubEntity>>
 
@@ -212,6 +258,38 @@ interface LibraryDao {
 
     @Query("DELETE FROM podcast_subs WHERE feedUrl = :feedUrl")
     suspend fun deletePodcastSub(feedUrl: String)
+
+    @Query("SELECT * FROM podcast_progress")
+    fun observePodcastProgress(): Flow<List<PodcastProgressEntity>>
+
+    @Query("SELECT * FROM podcast_progress WHERE episodeGuid = :guid LIMIT 1")
+    suspend fun getPodcastProgress(guid: String): PodcastProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPodcastProgress(progress: PodcastProgressEntity)
+
+    // --- Saved Links (PR #732 `saved_links.py`) ---
+    @Query("SELECT * FROM saved_links ORDER BY createdAt DESC")
+    fun observeSavedLinks(): Flow<List<SavedLinkEntity>>
+
+    @Query("SELECT COUNT(*) FROM saved_links")
+    suspend fun countSavedLinks(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSavedLink(link: SavedLinkEntity)
+
+    @Query("DELETE FROM saved_links WHERE url = :url")
+    suspend fun deleteSavedLink(url: String)
+
+    @Query("DELETE FROM saved_links WHERE url IN (SELECT url FROM saved_links ORDER BY createdAt ASC LIMIT :excess)")
+    suspend fun trimOldestSavedLinks(excess: Int)
+
+    // --- Play History & Stats (PR #772 `play_history.py`) ---
+    @Query("SELECT * FROM play_history ORDER BY playedAt DESC")
+    fun observePlayHistory(): Flow<List<PlayHistoryEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlayHistory(entry: PlayHistoryEntity): Long
 }
 
 @Database(
@@ -221,9 +299,12 @@ interface LibraryDao {
         PlaylistTrackCrossRef::class,
         QueueTaskEntity::class,
         WatchItemEntity::class,
-        PodcastSubEntity::class
+        PodcastSubEntity::class,
+        SavedLinkEntity::class,
+        PlayHistoryEntity::class,
+        PodcastProgressEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -233,6 +314,76 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var instance: AppDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE tracks ADD COLUMN loudnessLufs REAL NOT NULL DEFAULT -18.0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN replayGainDb REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN replayPeak REAL NOT NULL DEFAULT 1.0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN hasReplayGain INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN isLossless INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE playlists ADD COLUMN isHidden INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE queue_tasks ADD COLUMN sourceAttemptsJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE queue_tasks ADD COLUMN stillMissing INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE queue_tasks ADD COLUMN failureCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE queue_tasks ADD COLUMN nextRetryAfterMs INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE watch_items ADD COLUMN consecutiveReadFailures INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE watch_items ADD COLUMN lastReadError TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE watch_items ADD COLUMN seenReleaseIdsCsv TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `saved_links` (
+                        `url` TEXT NOT NULL,
+                        `provider` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `subtitle` TEXT NOT NULL,
+                        `coverUrl` TEXT NOT NULL,
+                        `mosaicUrlsCsv` TEXT NOT NULL,
+                        `trackCount` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`url`)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `play_history` (
+                        `playId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `trackId` TEXT NOT NULL,
+                        `songKey` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `artist` TEXT NOT NULL,
+                        `album` TEXT NOT NULL,
+                        `coverUrl` TEXT NOT NULL,
+                        `durationPlayedMs` INTEGER NOT NULL,
+                        `playedAt` INTEGER NOT NULL,
+                        `isStream` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_play_history_playedAt` ON `play_history` (`playedAt`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `podcast_progress` (
+                        `episodeGuid` TEXT NOT NULL,
+                        `feedUrl` TEXT NOT NULL,
+                        `positionMs` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `completed` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`episodeGuid`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -240,6 +391,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "loadtify_v3.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

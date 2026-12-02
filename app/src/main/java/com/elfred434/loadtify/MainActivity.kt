@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -57,6 +58,7 @@ import com.elfred434.loadtify.ui.components.NowPlayingSheet
 import com.elfred434.loadtify.ui.screens.CatalogAlbumDetailScreen
 import com.elfred434.loadtify.ui.screens.CatalogArtistDetailScreen
 import com.elfred434.loadtify.ui.screens.DiscoverChartsSimilarScreen
+import com.elfred434.loadtify.ui.screens.DoctorAndStorageScreen
 import com.elfred434.loadtify.ui.screens.HomeScreen
 import com.elfred434.loadtify.ui.screens.LibraryScreen
 import com.elfred434.loadtify.ui.screens.LinkScreen
@@ -65,6 +67,7 @@ import com.elfred434.loadtify.ui.screens.PodcastsScreen
 import com.elfred434.loadtify.ui.screens.QueueScreen
 import com.elfred434.loadtify.ui.screens.SearchScreen
 import com.elfred434.loadtify.ui.screens.SettingsScreen
+import com.elfred434.loadtify.ui.screens.StatsScreen
 import com.elfred434.loadtify.ui.screens.TrashScreen
 import com.elfred434.loadtify.ui.screens.WatchMonitorScreen
 import com.elfred434.loadtify.ui.theme.DowntifyAccent
@@ -85,6 +88,8 @@ private object Routes {
     const val DISCOVER = "discover"
     const val WATCH = "watch"
     const val PODCASTS = "podcasts"
+    const val STATS = "stats"
+    const val DOCTOR = "doctor"
     const val TRASH = "trash"
     const val CATALOG_ALBUM = "catalog_album"
     const val CATALOG_ARTIST = "catalog_artist"
@@ -108,7 +113,8 @@ class MainActivity : ComponentActivity() {
         extractSharedIntent(intent)
 
         setContent {
-            LoadtifyTheme {
+            val settings by viewModel.settings.collectAsState()
+            LoadtifyTheme(themeMode = settings.themeMode) {
                 LoadtifyRootApp(
                     vm = viewModel,
                     sharedUrlFlow = incomingSharedText,
@@ -202,7 +208,7 @@ private fun LoadtifyRootApp(
     }
 
     Scaffold(
-        containerColor = DowntifyBg,
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             Column(modifier = Modifier.navigationBarsPadding()) {
@@ -213,7 +219,7 @@ private fun LoadtifyRootApp(
                     onExpand = { showNowPlayingSheet = true }
                 )
 
-                NavigationBar(containerColor = DowntifySurface) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     val tabs = listOf(
                         Triple(Routes.HOME, "Accueil", Icons.Rounded.Home),
                         Triple(Routes.SEARCH, "Recherche", Icons.Rounded.Search),
@@ -277,6 +283,8 @@ private fun LoadtifyRootApp(
                         onOpenDiscover = { navController.navigate(Routes.DISCOVER) },
                         onOpenWatch = { navController.navigate(Routes.WATCH) },
                         onOpenPodcasts = { navController.navigate(Routes.PODCASTS) },
+                        onOpenStats = { navController.navigate(Routes.STATS) },
+                        onOpenDoctor = { navController.navigate(Routes.DOCTOR) },
                         onOpenTrash = { navController.navigate(Routes.TRASH) },
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) }
                     )
@@ -316,6 +324,10 @@ private fun LoadtifyRootApp(
                     LibraryScreen(
                         vm = vm,
                         onOpenPlaylist = { id -> navController.navigate("playlist_detail/$id") },
+                        onOpenSavedLink = { url ->
+                            vm.resolveUrl(url)
+                            navigateTopTab(Routes.LINK)
+                        },
                         onOpenTrash = { navController.navigate(Routes.TRASH) },
                         onOpenSimilar = { artistName ->
                             vm.loadSimilarForArtist(artistName)
@@ -332,6 +344,8 @@ private fun LoadtifyRootApp(
                     SettingsScreen(
                         vm = vm,
                         onBack = { navController.popBackStack() },
+                        onOpenDoctor = { navController.navigate(Routes.DOCTOR) },
+                        onOpenStats = { navController.navigate(Routes.STATS) },
                         onOpenTrash = { navController.navigate(Routes.TRASH) }
                     )
                 }
@@ -363,6 +377,21 @@ private fun LoadtifyRootApp(
                     )
                 }
 
+                composable(Routes.STATS) {
+                    StatsScreen(
+                        vm = vm,
+                        onBack = { navController.popBackStack() }
+                    )
+                }
+
+                composable(Routes.DOCTOR) {
+                    DoctorAndStorageScreen(
+                        vm = vm,
+                        onBack = { navController.popBackStack() },
+                        onOpenTrash = { navController.navigate(Routes.TRASH) }
+                    )
+                }
+
                 composable(Routes.TRASH) {
                     TrashScreen(
                         vm = vm,
@@ -389,7 +418,7 @@ private fun LoadtifyRootApp(
                             vm.openCatalogAlbum(alb) { navController.navigate(Routes.CATALOG_ALBUM) }
                         },
                         onOpenArtist = { art ->
-                            vm.openCatalogArtist(art) { navController.navigate(Routes.CATALOG_ARTIST) }
+                            vm.openCatalogArtist(art) { }
                         }
                     )
                 }
@@ -413,7 +442,7 @@ private fun LoadtifyRootApp(
         }
     }
 
-    if (showNowPlayingSheet && playerState.currentItem != null) {
+    if (showNowPlayingSheet) {
         NowPlayingSheet(
             state = playerState,
             controller = vm.playerController,

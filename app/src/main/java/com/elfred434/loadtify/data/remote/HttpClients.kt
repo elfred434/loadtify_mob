@@ -41,6 +41,35 @@ object HttpClients {
         .retryOnConnectionFailure(true)
         .build()
 
+    data class HttpTextResponse(
+        val statusCode: Int,
+        val body: String?,
+        val retryAfterHeader: String? = null
+    ) {
+        val isSuccessful: Boolean get() = statusCode in 200..299
+    }
+
+    suspend fun getResponse(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        userAgent: String = CHROME_DESKTOP_UA
+    ): HttpTextResponse? = withContext(Dispatchers.IO) {
+        runCatching {
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept-Language", "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7")
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            okHttp.newCall(builder.build()).execute().use { resp ->
+                HttpTextResponse(
+                    statusCode = resp.code,
+                    body = resp.body?.string(),
+                    retryAfterHeader = resp.header("Retry-After")
+                )
+            }
+        }.getOrNull()
+    }
+
     suspend fun getText(
         url: String,
         headers: Map<String, String> = emptyMap(),

@@ -9,12 +9,18 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.elfred434.loadtify.AppContainer
 import com.elfred434.loadtify.LoadtifyApp
+import com.elfred434.loadtify.data.download.AudioProcessor
 import com.elfred434.loadtify.data.download.BatchEnqueueSummary
+import com.elfred434.loadtify.data.download.BrokenTrackReport
+import com.elfred434.loadtify.data.download.LibraryUpgradeSummary
+import com.elfred434.loadtify.data.local.PlayHistoryEntity
 import com.elfred434.loadtify.data.local.PlaylistEntity
 import com.elfred434.loadtify.data.local.PlaylistTrackCrossRef
 import com.elfred434.loadtify.data.local.PlaylistWithOrderedTracks
+import com.elfred434.loadtify.data.local.PodcastProgressEntity
 import com.elfred434.loadtify.data.local.PodcastSubEntity
 import com.elfred434.loadtify.data.local.QueueTaskEntity
+import com.elfred434.loadtify.data.local.SavedLinkEntity
 import com.elfred434.loadtify.data.local.TaskState
 import com.elfred434.loadtify.data.local.TrackEntity
 import com.elfred434.loadtify.data.local.UserSettings
@@ -30,20 +36,28 @@ import com.elfred434.loadtify.data.update.ApkInstallPreparation
 import com.elfred434.loadtify.data.update.AppReleaseInfo
 import com.elfred434.loadtify.data.update.AppUpdater
 import com.elfred434.loadtify.data.update.UpdateCheckResult
+import com.elfred434.loadtify.model.AccountStatsReport
+import com.elfred434.loadtify.model.AppThemeMode
 import com.elfred434.loadtify.model.ArtworkPreference
 import com.elfred434.loadtify.model.AudioFormat
 import com.elfred434.loadtify.model.CatalogAlbum
 import com.elfred434.loadtify.model.CatalogArtist
 import com.elfred434.loadtify.model.CatalogSong
+import com.elfred434.loadtify.model.DownloadEventInput
 import com.elfred434.loadtify.model.LinkKind
 import com.elfred434.loadtify.model.LyricsPayload
+import com.elfred434.loadtify.model.PlayEventInput
 import com.elfred434.loadtify.model.PodcastEpisode
 import com.elfred434.loadtify.model.PodcastShow
 import com.elfred434.loadtify.model.ReleaseKind
 import com.elfred434.loadtify.model.ResolvedLink
 import com.elfred434.loadtify.model.SongIdentity
+import com.elfred434.loadtify.model.StatsCalculator
+import com.elfred434.loadtify.model.StorageForecastCalculator
+import com.elfred434.loadtify.model.StorageForecastResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -51,9 +65,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 data class LocalAlbumGroup(
@@ -115,6 +131,20 @@ data class PodcastUiState(
     val isShowLoading: Boolean = false
 )
 
+data class DoctorUiState(
+    val isScanningBroken: Boolean = false,
+    val scanProgress: Float = 0f,
+    val hasScannedBroken: Boolean = false,
+    val brokenTracks: List<BrokenTrackReport> = emptyList(),
+    val isUpgrading: Boolean = false,
+    val upgradeProgress: Float = 0f,
+    val lastUpgradeSummary: LibraryUpgradeSummary? = null,
+    val lowBitrateThresholdKbps: Int = 192,
+    val streamCacheBytes: Long = 0L,
+    val freeDiskBytes: Long = 0L,
+    val totalDiskBytes: Long = 0L
+)
+
 data class UpdateUiState(
     val isChecking: Boolean = false,
     val isDownloadingApk: Boolean = false,
@@ -157,6 +187,53 @@ class MainViewModel(
 
     val podcastSubs: StateFlow<List<PodcastSubEntity>> = dao.observePodcastSubs()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val savedLinks: StateFlow<List<SavedLinkEntity>> = dao.observeSavedLinks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val podcastProgressMap: StateFlow<Map<String, PodcastProgressEntity>> = dao.observePodcastProgress()
+        .map { list -> list.associateBy { it.episodeGuid } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private val playHistory: StateFlow<List<PlayHistoryEntity>> = dao.observePlayHistory()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _statsPeriodDays = MutableStateFlow(30)
+    val statsPeriodDays: StateFlow<Int> = _statsPeriodDays
+
+    val statsReport: StateFlow<AccountStatsReport> = combine(
+        _statsPeriodDays,
+        playHistory,
+        activeTracks
+    ) { days, plays, tracks ->
+        val playInputs = plays.map { p ->
+            PlayEventInput(
+                songKey = p.songKey,
+                title = p.title,
+                artist = p.artist,
+                coverUrl = p.coverUrl,
+                durationPlayedMs = p.durationPlayedMs,
+                playedAtMs = p.playedAt
+            )
+        }
+        val dlInputs = tracks.map { t ->
+            DownloadEventInput(
+                artist = t.artist,
+                coverUrl = t.remoteCoverUrl.ifBlank { t.coverPath },
+                fileSizeBytes = t.fileSizeBytes,
+                addedAtMs = t.addedAt
+            )
+        }
+        StatsCalculator.compute(
+            periodDays = days,
+            plays = playInputs,
+            downloads = dlInputs
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        StatsCalculator.compute(30, emptyList(), emptyList())
+    )
 
     val playlistsWithTracks: StateFlow<List<PlaylistWithOrderedTracks>> = combine(
         dao.observePlaylists(),
@@ -233,6 +310,9 @@ class MainViewModel(
     private val _podcastState = MutableStateFlow(PodcastUiState())
     val podcastState: StateFlow<PodcastUiState> = _podcastState
 
+    private val _doctorState = MutableStateFlow(DoctorUiState())
+    val doctorState: StateFlow<DoctorUiState> = _doctorState
+
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState
 
@@ -247,13 +327,38 @@ class MainViewModel(
 
     init {
         loadDiscoverAndCharts()
+        refreshStorageMetrics()
+        scheduleStartupWatchCheckWithBudget()
+    }
+
+    /**
+     * Port of Downtify PR #745: Time-budgeted background watch check (45s max budget so startup stays snappy).
+     */
+    private fun scheduleStartupWatchCheckWithBudget() {
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(15_000L)
+            val s = settingsStore.settingsFlow.first()
+            if (!s.autoSyncWatchesOnStart) return@launch
+            val now = System.currentTimeMillis()
+            val dueItems = dao.getAllWatchItems().filter { (now - it.lastCheckedAt) > 6L * 3600L * 1000L }
+            if (dueItems.isEmpty()) return@launch
+            withTimeoutOrNull(45_000L) {
+                for (item in dueItems) {
+                    syncWatchItemInternal(item, silent = true)
+                }
+            }
+        }
     }
 
     fun emitToast(msg: String) {
         _toastEvents.tryEmit(msg)
     }
 
-    // --- Song Library State Helpers (Zero Redownload UI Badges) ---
+    fun setStatsPeriodDays(days: Int) {
+        _statsPeriodDays.value = days
+    }
+
+    // --- Song Library State Helpers ---
     fun isSongInLibrary(song: CatalogSong, library: List<TrackEntity>): TrackEntity? =
         downloadManager.matchInTrackList(library, song)
 
@@ -278,7 +383,7 @@ class MainViewModel(
         }
     }
 
-    // --- Link & CSV Resolution (`LinkView.vue`) ---
+    // --- Link, CSV & Saved Links (`LinkView.vue` + PR #732 `saved_links.py`) ---
     fun setLinkInput(value: String) {
         _linkState.update { it.copy(inputUrl = value) }
     }
@@ -297,6 +402,49 @@ class MainViewModel(
                         it.copy(isLoading = false, error = err.message ?: "Impossible de résoudre ce lien.")
                     }
                 }
+        }
+    }
+
+    fun toggleSavedLink(resolved: ResolvedLink) {
+        if (resolved.sourceUrl.isBlank()) return
+        viewModelScope.launch {
+            val existing = savedLinks.value.any { it.url.equals(resolved.sourceUrl, ignoreCase = true) }
+            if (existing) {
+                dao.deleteSavedLink(resolved.sourceUrl)
+                emitToast("Lien retiré des favoris de streaming")
+            } else {
+                dao.upsertSavedLink(
+                    SavedLinkEntity(
+                        url = resolved.sourceUrl,
+                        provider = resolved.provider,
+                        kind = resolved.kind.name,
+                        title = resolved.title,
+                        subtitle = resolved.subtitle,
+                        coverUrl = resolved.coverUrl,
+                        mosaicUrlsCsv = resolved.mosaicCovers.joinToString("|"),
+                        trackCount = resolved.tracks.size
+                    )
+                )
+                val count = dao.countSavedLinks()
+                if (count > MAX_SAVED_LINKS) {
+                    dao.trimOldestSavedLinks(count - MAX_SAVED_LINKS)
+                }
+                emitToast("« ${resolved.title} » sauvegardé pour écoute sans téléchargement")
+            }
+        }
+    }
+
+    fun removeSavedLink(url: String) {
+        viewModelScope.launch {
+            dao.deleteSavedLink(url)
+            emitToast("Lien sauvegardé supprimé")
+        }
+    }
+
+    fun streamResolvedCollection(resolved: ResolvedLink, startIndex: Int = 0) {
+        if (resolved.tracks.isEmpty()) return
+        playerController.streamCatalogCollection(resolved.tracks, startIndex) { err ->
+            emitToast(err)
         }
     }
 
@@ -393,7 +541,6 @@ class MainViewModel(
     fun performSearch() {
         val q = _searchState.value.query.trim()
         if (q.isBlank()) return
-        // If user pasted a direct link into Search, resolve it straight in LinkScreen!
         if (q.startsWith("http://") || q.startsWith("https://") || q.startsWith("spotify:")) {
             resolveUrl(q)
             return
@@ -480,7 +627,7 @@ class MainViewModel(
         }
     }
 
-    // --- Playlist Management ---
+    // --- Playlist Management (`PR #716`, `PR #728`, `PR #741`) ---
     fun createPlaylist(name: String) {
         if (name.isBlank()) return
         viewModelScope.launch {
@@ -489,10 +636,40 @@ class MainViewModel(
         }
     }
 
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val old = dao.getPlaylistById(playlistId)
+            if (old != null && old.m3uPath.isNotBlank()) {
+                runCatching { File(old.m3uPath).delete() }
+            }
+            dao.renamePlaylist(playlistId, clean)
+            downloadManager.writePlaylistM3uFile(playlistId)
+            emitToast("Playlist renommée en « $clean »")
+        }
+    }
+
+    fun togglePlaylistHidden(playlist: PlaylistEntity) {
+        viewModelScope.launch {
+            val next = !playlist.isHidden
+            dao.setPlaylistHidden(playlist.playlistId, next)
+            emitToast(if (next) "Playlist masquée" else "Playlist réaffichée")
+        }
+    }
+
+    /**
+     * Port of PR #716: Deleting an imported/local playlist deletes the playlist & `.m3u`,
+     * while keeping all local songs untouched in the library.
+     */
     fun deletePlaylist(playlistId: Long) {
         viewModelScope.launch {
+            val pl = dao.getPlaylistById(playlistId)
+            if (pl != null && pl.m3uPath.isNotBlank()) {
+                runCatching { File(pl.m3uPath).delete() }
+            }
             dao.deletePlaylist(playlistId)
-            emitToast("Playlist supprimée")
+            emitToast("Playlist supprimée (les fichiers audio restent dans la bibliothèque)")
         }
     }
 
@@ -540,6 +717,7 @@ class MainViewModel(
     fun deletePermanently(track: TrackEntity) {
         viewModelScope.launch {
             downloadManager.permanentlyDeleteTrack(track.id)
+            refreshStorageMetrics()
             emitToast("Supprimé définitivement")
         }
     }
@@ -547,6 +725,7 @@ class MainViewModel(
     fun emptyTrash() {
         viewModelScope.launch {
             val count = downloadManager.emptyTrash()
+            refreshStorageMetrics()
             emitToast("Corbeille vidée ($count fichiers supprimés)")
         }
     }
@@ -586,7 +765,142 @@ class MainViewModel(
         }
     }
 
-    // --- Discover, Charts & Similar (`DiscoverView.vue`, `ChartsView.vue`, `SimilarView.vue`) ---
+    // --- Doctor, Broken Songs, Low Bitrate, Library Upgrade & Storage Forecast (`PR #746`, `PR #738`, `PR #752`) ---
+    fun refreshStorageMetrics() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val disk = AudioProcessor.inspectDiskSpace(downloadManager.tracksDir)
+            val cacheBytes = downloadManager.getStreamCacheBytes()
+            _doctorState.update {
+                it.copy(
+                    streamCacheBytes = cacheBytes,
+                    freeDiskBytes = disk.availableBytes,
+                    totalDiskBytes = disk.totalBytes
+                )
+            }
+        }
+    }
+
+    fun computeStorageForecast(): StorageForecastResult {
+        val doc = _doctorState.value
+        val active = activeTracks.value
+        val trash = trashTracks.value
+        val libBytes = active.sumOf { it.fileSizeBytes }
+        val trBytes = trash.sumOf { it.fileSizeBytes }
+        val reserveBytes = settings.value.minFreeDiskMb * 1024L * 1024L
+        val steadyPerDay = StorageForecastCalculator.computeSteadyBytesPerDay(
+            addedTrackEvents = active.map { it.addedAt to it.fileSizeBytes }
+        )
+        val estDays = StorageForecastCalculator.estimateDaysRemaining(
+            freeBytes = doc.freeDiskBytes,
+            reserveBytes = reserveBytes,
+            steadyBytesPerDay = steadyPerDay
+        )
+        return StorageForecastResult(
+            freeBytes = doc.freeDiskBytes,
+            totalBytes = doc.totalDiskBytes,
+            libraryBytes = libBytes,
+            streamCacheBytes = doc.streamCacheBytes,
+            trashBytes = trBytes,
+            steadyBytesPerDay = steadyPerDay,
+            estimatedDaysRemaining = estDays
+        )
+    }
+
+    fun clearStreamCache() {
+        viewModelScope.launch {
+            val removed = downloadManager.clearStreamCache()
+            refreshStorageMetrics()
+            emitToast("Cache de streaming vidé ($removed fichier(s))")
+        }
+    }
+
+    fun scanBrokenLibrarySongs() {
+        if (_doctorState.value.isScanningBroken) return
+        _doctorState.update { it.copy(isScanningBroken = true, scanProgress = 0f, brokenTracks = emptyList()) }
+        viewModelScope.launch {
+            val found = downloadManager.scanBrokenLibraryTracks { checked, total ->
+                val pct = if (total > 0) checked.toFloat() / total.toFloat() else 1f
+                _doctorState.update { it.copy(scanProgress = pct) }
+            }
+            _doctorState.update {
+                it.copy(
+                    isScanningBroken = false,
+                    scanProgress = 1f,
+                    hasScannedBroken = true,
+                    brokenTracks = found
+                )
+            }
+            emitToast(
+                if (found.isEmpty()) "Aucun fichier audio corrompu détecté ✓"
+                else "${found.size} fichier(s) audio corrompu(s) détecté(s)"
+            )
+        }
+    }
+
+    fun repairBrokenTracks(reports: List<BrokenTrackReport>) {
+        if (reports.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            for (rep in reports) {
+                downloadManager.enqueueSingle(
+                    song = rep.track.toCatalogSong(),
+                    forceRedownload = true,
+                    replaceExistingTrackId = rep.track.id
+                )
+                count++
+            }
+            _doctorState.update { state ->
+                val repairedIds = reports.mapTo(HashSet()) { it.track.id }
+                state.copy(brokenTracks = state.brokenTracks.filterNot { it.track.id in repairedIds })
+            }
+            emitToast("$count titre(s) corrompu(s) mis en file de réparation")
+        }
+    }
+
+    fun setLowBitrateThreshold(kbps: Int) {
+        _doctorState.update { it.copy(lowBitrateThresholdKbps = kbps) }
+    }
+
+    fun upgradeLowBitrateTracks(tracks: List<TrackEntity>) {
+        if (tracks.isEmpty()) return
+        viewModelScope.launch {
+            for (t in tracks) {
+                downloadManager.enqueueSingle(
+                    song = t.toCatalogSong(),
+                    forceRedownload = true,
+                    replaceExistingTrackId = t.id
+                )
+            }
+            emitToast("${tracks.size} titre(s) envoyés en mise à niveau qualité")
+        }
+    }
+
+    fun runLibraryUpgrade(doLyrics: Boolean, doCovers: Boolean, doReplayGain: Boolean) {
+        if (_doctorState.value.isUpgrading) return
+        _doctorState.update { it.copy(isUpgrading = true, upgradeProgress = 0f, lastUpgradeSummary = null) }
+        viewModelScope.launch {
+            val summary = downloadManager.upgradeExistingLibrary(
+                upgradeLyrics = doLyrics,
+                upgradeCovers = doCovers,
+                upgradeReplayGain = doReplayGain
+            ) { done, total ->
+                val pct = if (total > 0) done.toFloat() / total.toFloat() else 1f
+                _doctorState.update { it.copy(upgradeProgress = pct) }
+            }
+            _doctorState.update {
+                it.copy(
+                    isUpgrading = false,
+                    upgradeProgress = 1f,
+                    lastUpgradeSummary = summary
+                )
+            }
+            emitToast(
+                "Enrichissement terminé : ${summary.lyricsAdded} paroles · ${summary.coversUpgraded} pochettes · ${summary.replayGainTagged} ReplayGain"
+            )
+        }
+    }
+
+    // --- Discover, Charts & Similar ---
     fun loadDiscoverAndCharts(countryOverride: String? = null) {
         _discoverState.update { it.copy(isLoading = true) }
         viewModelScope.launch {
@@ -622,7 +936,7 @@ class MainViewModel(
         }
     }
 
-    // --- Watch / Monitor (`MonitorView.vue` & `downtify/monitor.py`) ---
+    // --- Watch / Monitor (`PR #712`, `PR #728`, `PR #734`, `PR #737`) ---
     fun watchUrl(rawUrl: String) {
         viewModelScope.launch {
             val res = UrlAndCsvResolver.resolveUrl(rawUrl).getOrNull()
@@ -640,13 +954,19 @@ class MainViewModel(
             } else {
                 0L
             }
+            val initialSeenReleases = if (res.kind == LinkKind.ARTIST) {
+                res.albums.map { it.id }.filter { it.isNotBlank() }.joinToString("|")
+            } else {
+                ""
+            }
             val watch = WatchItemEntity(
                 kind = res.kind.name,
                 name = res.title,
                 sourceUrl = res.sourceUrl,
                 coverUrl = res.coverUrl.ifBlank { res.mosaicCovers.firstOrNull().orEmpty() },
                 targetPlaylistId = playlistId,
-                lastKnownCount = res.tracks.size,
+                lastKnownCount = if (res.kind == LinkKind.ARTIST) res.albums.size else res.tracks.size,
+                seenReleaseIdsCsv = initialSeenReleases,
                 lastCheckedAt = System.currentTimeMillis()
             )
             dao.upsertWatchItem(watch)
@@ -657,20 +977,100 @@ class MainViewModel(
 
     fun syncWatchItem(item: WatchItemEntity) {
         viewModelScope.launch {
-            val res = UrlAndCsvResolver.resolveUrl(item.sourceUrl).getOrNull()
-            if (res == null) {
-                emitToast("Impossible de synchroniser « ${item.name} »")
-                return@launch
-            }
-            val summary = downloadManager.enqueueBatch(res.tracks, targetPlaylistId = item.targetPlaylistId)
+            syncWatchItemInternal(item, silent = false)
+        }
+    }
+
+    private suspend fun syncWatchItemInternal(item: WatchItemEntity, silent: Boolean) {
+        val resResult = UrlAndCsvResolver.resolveUrl(item.sourceUrl)
+        val res = resResult.getOrNull()
+        if (res == null) {
+            // PR #737 (`watch_reads.py`): Track unreadable / private / deleted watched playlists
+            val errMsg = resResult.exceptionOrNull()?.message ?: "Playlist ou artiste inaccessible (privé ou supprimé)"
             dao.upsertWatchItem(
                 item.copy(
-                    lastKnownCount = res.tracks.size,
-                    lastSyncedNewCount = summary.queuedNew,
+                    consecutiveReadFailures = item.consecutiveReadFailures + 1,
+                    lastReadError = errMsg,
                     lastCheckedAt = System.currentTimeMillis()
                 )
             )
-            emitToast("Sync « ${item.name} » : ${summary.queuedNew} nouveaux · ${summary.linkedExisting} liés")
+            if (!silent) emitToast("Impossible de lire « ${item.name} » : $errMsg")
+            return
+        }
+
+        val freshCover = res.coverUrl.ifBlank { res.mosaicCovers.firstOrNull().orEmpty() }
+
+        // PR #728 & PR #734: Follow upstream playlist renames & cover updates!
+        if (item.kind == LinkKind.PLAYLIST.name && item.targetPlaylistId > 0L) {
+            val localPl = dao.getPlaylistById(item.targetPlaylistId)
+            if (localPl != null) {
+                if (res.title.isNotBlank() && res.title != localPl.name) {
+                    if (localPl.m3uPath.isNotBlank()) runCatching { File(localPl.m3uPath).delete() }
+                    dao.renamePlaylist(localPl.playlistId, res.title)
+                    downloadManager.writePlaylistM3uFile(localPl.playlistId)
+                }
+                if (res.coverUrl.isNotBlank() && res.coverUrl != localPl.coverUrl) {
+                    dao.updatePlaylistCover(localPl.playlistId, res.coverUrl)
+                }
+            }
+        }
+
+        if (item.kind == LinkKind.ARTIST.name) {
+            // PR #712: Only download/notify genuinely unseen releases on watched artists!
+            val prevSeen = item.seenReleaseIdsCsv.split("|").filter { it.isNotBlank() }.toSet()
+            val unseenAlbums = res.albums.filter { it.id.isNotBlank() && it.id !in prevSeen }
+            var queuedFromNewReleases = 0
+            for (alb in unseenAlbums.take(5)) {
+                val fullAlb = when {
+                    alb.tracks.isNotEmpty() -> alb
+                    alb.provider == "spotify" || alb.id.length == 22 ->
+                        SpotifyClient.resolveAlbumLink(alb.id)?.let { alb.copy(tracks = it.tracks) }
+                    alb.id.startsWith("MPREb_") -> YouTubeMusicClient.getAlbum(alb.id)
+                    alb.id.startsWith("dz:") -> DeezerClient.getAlbum(alb.id)
+                    else -> null
+                }
+                val tracks = fullAlb?.tracks.orEmpty()
+                if (tracks.isNotEmpty()) {
+                    val sum = downloadManager.enqueueBatch(tracks)
+                    queuedFromNewReleases += sum.queuedNew
+                }
+            }
+            val updatedSeen = (prevSeen + res.albums.map { it.id }.filter { it.isNotBlank() }).joinToString("|")
+            dao.upsertWatchItem(
+                item.copy(
+                    name = res.title.ifBlank { item.name },
+                    coverUrl = freshCover.ifBlank { item.coverUrl },
+                    lastKnownCount = res.albums.size,
+                    lastSyncedNewCount = unseenAlbums.size,
+                    consecutiveReadFailures = 0,
+                    lastReadError = "",
+                    seenReleaseIdsCsv = updatedSeen,
+                    lastCheckedAt = System.currentTimeMillis()
+                )
+            )
+            if (!silent) {
+                emitToast(
+                    if (unseenAlbums.isEmpty()) "« ${res.title} » : aucune nouvelle sortie"
+                    else "« ${res.title} » : ${unseenAlbums.size} nouvelle(s) sortie(s) ($queuedFromNewReleases titres)"
+                )
+            }
+            return
+        }
+
+        val summary = downloadManager.enqueueBatch(res.tracks, targetPlaylistId = item.targetPlaylistId)
+        dao.upsertWatchItem(
+            item.copy(
+                name = res.title.ifBlank { item.name },
+                coverUrl = freshCover.ifBlank { item.coverUrl },
+                lastKnownCount = res.tracks.size,
+                lastSyncedNewCount = summary.queuedNew,
+                consecutiveReadFailures = 0,
+                lastReadError = "",
+                lastCheckedAt = System.currentTimeMillis()
+            )
+        )
+        if (!silent) {
+            emitToast("Sync « ${res.title.ifBlank { item.name }} » : ${summary.queuedNew} nouveaux · ${summary.linkedExisting} liés")
         }
     }
 
@@ -681,7 +1081,7 @@ class MainViewModel(
                 emitToast("Aucun élément surveillé")
                 return@launch
             }
-            items.forEach { syncWatchItem(it) }
+            items.forEach { syncWatchItemInternal(it, silent = false) }
         }
     }
 
@@ -689,7 +1089,7 @@ class MainViewModel(
         viewModelScope.launch { dao.deleteWatchItem(watchId) }
     }
 
-    // --- Podcasts (`PodcastsView.vue` & `PodcastShowView.vue`) ---
+    // --- Podcasts (`PodcastsView.vue` & PR #758 Episode Progress Resume) ---
     fun setPodcastQuery(q: String) {
         _podcastState.update { it.copy(query = q) }
     }
@@ -721,6 +1121,21 @@ class MainViewModel(
 
     fun closePodcastShow() {
         _podcastState.update { it.copy(activeShow = null, activeEpisodes = emptyList()) }
+    }
+
+    fun playPodcastEpisodeWithResume(episode: PodcastEpisode, feedUrl: String) {
+        viewModelScope.launch {
+            val saved = dao.getPodcastProgress(episode.guid)
+            val resumeMs = if (saved != null && !saved.completed && saved.positionMs > 3_000L) {
+                saved.positionMs
+            } else {
+                0L
+            }
+            playerController.playPodcastEpisode(episode, feedUrl = feedUrl, startPositionMs = resumeMs)
+            if (resumeMs > 0L) {
+                emitToast("Reprise à ${resumeMs / 60_000L}m${(resumeMs / 1000L) % 60L}s")
+            }
+        }
     }
 
     fun togglePodcastSubscription(show: PodcastShow) {
@@ -837,12 +1252,20 @@ class MainViewModel(
     }
 
     // --- Settings Shortcuts ---
+    fun setThemeMode(mode: AppThemeMode) = viewModelScope.launch { settingsStore.setThemeMode(mode) }
     fun setAudioFormat(fmt: AudioFormat) = viewModelScope.launch { settingsStore.setAudioFormat(fmt) }
     fun setArtworkPref(pref: ArtworkPreference) = viewModelScope.launch { settingsStore.setArtworkPreference(pref) }
     fun setMaxDurationMin(min: Int) = viewModelScope.launch { settingsStore.setMaxTrackDurationMinutes(min) }
     fun setSaveLrc(enabled: Boolean) = viewModelScope.launch { settingsStore.setSaveSyncedLrcSidecar(enabled) }
     fun setExportPublicMusic(enabled: Boolean) = viewModelScope.launch { settingsStore.setExportPublicMusicFolder(enabled) }
     fun setConcurrentDownloads(n: Int) = viewModelScope.launch { settingsStore.setConcurrentDownloads(n) }
+    fun setVerifyAudioIntegrity(enabled: Boolean) = viewModelScope.launch { settingsStore.setVerifyAudioIntegrity(enabled) }
+    fun setKeepBetterAudioOnly(enabled: Boolean) = viewModelScope.launch { settingsStore.setKeepBetterAudioOnly(enabled) }
+    fun setWriteReplayGainTags(enabled: Boolean) = viewModelScope.launch { settingsStore.setWriteReplayGainTags(enabled) }
+    fun setNormalizePlaybackLoudness(enabled: Boolean) = viewModelScope.launch { settingsStore.setNormalizePlaybackLoudness(enabled) }
+    fun setAutoUpdateYtDlp(enabled: Boolean) = viewModelScope.launch { settingsStore.setAutoUpdateYtDlp(enabled) }
+    fun setMinFreeDiskMb(mb: Int) = viewModelScope.launch { settingsStore.setMinFreeDiskMb(mb) }
+    fun setAutoSyncWatchesOnStart(enabled: Boolean) = viewModelScope.launch { settingsStore.setAutoSyncWatchesOnStart(enabled) }
     fun setCountryCode(cc: String) = viewModelScope.launch {
         settingsStore.setCountryCode(cc)
         loadDiscoverAndCharts(cc)
@@ -857,6 +1280,8 @@ class MainViewModel(
     }
 
     companion object {
+        const val MAX_SAVED_LINKS = 500
+
         fun factory(app: LoadtifyApp): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {

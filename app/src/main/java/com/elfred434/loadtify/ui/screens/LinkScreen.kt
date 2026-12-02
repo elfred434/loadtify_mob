@@ -26,10 +26,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -72,19 +76,8 @@ import com.elfred434.loadtify.ui.components.CatalogSongRow
 import com.elfred434.loadtify.ui.components.CoverArtwork
 import com.elfred434.loadtify.ui.components.PlaylistMosaicCover
 import com.elfred434.loadtify.ui.theme.DowntifyAccent
-import com.elfred434.loadtify.ui.theme.DowntifyBorder
-import com.elfred434.loadtify.ui.theme.DowntifySurface
 import com.elfred434.loadtify.ui.theme.DowntifyTextSecondary
 
-/**
- * Direct Jetpack Compose port of Downtify v3.14.0's `frontend/src/views/LinkView.vue`:
- * - Resolves Spotify (Partner GraphQL `fetchPlaylist` + `queryArtistDiscographyAll`), YouTube Music,
- *   Deezer, SoundCloud, Apple Music, and Exportify/Soundiiz/TuneMyMusic CSV files.
- * - Renders the 2x2 4-cover mosaic hero when a playlist has no custom cover (e.g. 'Moi').
- * - Filter chips (`Tout`, `Nouveaux`, `En bibliothèque`, `En file`) + inner search.
- * - Zero-redownload smart CTAs (`Télécharger les nouveaux`, `Ajouter à mes playlists`,
- *   `Télécharger comme un album`, `Surveiller`, multi-select `Sélectionner`).
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LinkScreen(
@@ -97,6 +90,7 @@ fun LinkScreen(
     val library by vm.activeTracks.collectAsState()
     val queue by vm.queueTasks.collectAsState()
     val playlists by vm.playlistsWithTracks.collectAsState()
+    val savedLinks by vm.savedLinks.collectAsState()
     val clipboard = LocalClipboardManager.current
 
     var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=New, 2=In Library, 3=In Queue
@@ -117,7 +111,7 @@ fun LinkScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Lien & Import CSV", style = MaterialTheme.typography.headlineMedium)
+                Text("Lien, Streaming & Import CSV", style = MaterialTheme.typography.headlineMedium)
                 OutlinedTextField(
                     value = state.inputUrl,
                     onValueChange = { vm.setLinkInput(it) },
@@ -183,6 +177,47 @@ fun LinkScreen(
         }
 
         val resolved = state.resolved
+        if (resolved == null && !state.isLoading && savedLinks.isNotEmpty()) {
+            // Saved Links quick-access section (PR #732 `SavedLinks.vue`)
+            item {
+                Text(
+                    "Liens sauvegardés pour streaming (${savedLinks.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+            items(savedLinks, key = { it.url }) { saved ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { vm.resolveUrl(saved.url) }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PlaylistMosaicCover(
+                        explicitCoverUrl = saved.coverUrl,
+                        mosaicModels = saved.mosaicCovers,
+                        size = 54.dp,
+                        cornerRadius = 10.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(saved.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            listOf(saved.provider.uppercase(), saved.subtitle, "${saved.trackCount} titres")
+                                .filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = DowntifyTextSecondary,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = { vm.removeSavedLink(saved.url) }) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Retirer", tint = DowntifyTextSecondary)
+                    }
+                }
+            }
+        }
+
         if (resolved != null && !state.isLoading) {
             val allSongs = resolved.tracks
             val inLibraryCount = allSongs.count { vm.isSongInLibrary(it, library) != null }
@@ -190,6 +225,7 @@ fun LinkScreen(
             val newSongs = allSongs.filter {
                 vm.isSongInLibrary(it, library) == null && vm.isSongInQueue(it, queue) == null
             }
+            val isBookmarked = savedLinks.any { it.url.equals(resolved.sourceUrl, ignoreCase = true) }
 
             val visibleSongs = allSongs.filter { song ->
                 val matchesTab = when (filterTab) {
@@ -212,8 +248,8 @@ fun LinkScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .background(DowntifySurface)
-                        .border(1.dp, DowntifyBorder, RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -258,7 +294,6 @@ fun LinkScreen(
                         }
                     }
 
-                    // Primary Smart CTA (Downtify `LinkView.vue` Zero-Redownload logic)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -297,7 +332,7 @@ fun LinkScreen(
                                 ) {
                                     Icon(Icons.Rounded.PlaylistAdd, null, Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Tout en bibliothèque (Lier à la playlist)", fontWeight = FontWeight.Bold)
+                                    Text("Tout en bibliothèque (Lier)", fontWeight = FontWeight.Bold)
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -312,7 +347,6 @@ fun LinkScreen(
                             newSongs.size < allSongs.size -> {
                                 Button(
                                     onClick = {
-                                        // Passes ALL songs so existing ones link into playlist in exact order while only new ones download!
                                         vm.downloadResolvedCollection(
                                             resolved = resolved,
                                             selectedSongs = allSongs,
@@ -341,6 +375,31 @@ fun LinkScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text("Tout télécharger (${allSongs.size})", fontWeight = FontWeight.Bold)
                                 }
+                            }
+                        }
+
+                        // Stream entire playlist/album without downloading (PR #732)
+                        if (allSongs.isNotEmpty()) {
+                            OutlinedButton(onClick = { vm.streamResolvedCollection(resolved, 0) }) {
+                                Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp), tint = DowntifyAccent)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Écouter en streaming")
+                            }
+                        }
+
+                        // Bookmark / Saved Link button (`downtify/saved_links.py`, PR #732)
+                        if ((resolved.kind == LinkKind.PLAYLIST || resolved.kind == LinkKind.ALBUM) &&
+                            resolved.sourceUrl.startsWith("http")
+                        ) {
+                            OutlinedButton(onClick = { vm.toggleSavedLink(resolved) }) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = DowntifyAccent
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isBookmarked) "Sauvegardé ✓" else "Sauvegarder le lien")
                             }
                         }
 
@@ -385,7 +444,6 @@ fun LinkScreen(
                 }
             }
 
-            // If resolved link is an ARTIST, display Discography carousel too!
             if (resolved.albums.isNotEmpty()) {
                 item {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -413,7 +471,6 @@ fun LinkScreen(
                 }
             }
 
-            // Filter Chips + Search Inside Collection
             if (allSongs.size > 1) {
                 item {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {

@@ -19,6 +19,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
@@ -49,20 +51,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.elfred434.loadtify.BuildConfig
 import com.elfred434.loadtify.data.update.AppUpdater
+import com.elfred434.loadtify.model.AppThemeMode
 import com.elfred434.loadtify.model.ArtworkPreference
 import com.elfred434.loadtify.model.AudioFormat
+import com.elfred434.loadtify.model.CookiesHealthChecker
+import com.elfred434.loadtify.model.CookiesHealthState
 import com.elfred434.loadtify.ui.MainViewModel
 import com.elfred434.loadtify.ui.theme.DowntifyAccent
-import com.elfred434.loadtify.ui.theme.DowntifyBorder
-import com.elfred434.loadtify.ui.theme.DowntifySurface
+import com.elfred434.loadtify.ui.theme.DowntifyDanger
 import com.elfred434.loadtify.ui.theme.DowntifyTextSecondary
+import com.elfred434.loadtify.ui.theme.DowntifyWarning
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
+    onOpenDoctor: () -> Unit,
+    onOpenStats: () -> Unit,
     onOpenTrash: () -> Unit
 ) {
     val context = LocalContext.current
@@ -78,6 +86,9 @@ fun SettingsScreen(
     val certShort = remember { AppUpdater.installedSignatureSha256(context).take(23) + "…" }
     val totalLibraryMb = remember(activeTracks) {
         activeTracks.sumOf { it.fileSizeBytes } / (1024.0 * 1024.0)
+    }
+    val cookiesHealth = remember(cookiesDraft) {
+        CookiesHealthChecker.inspect(cookiesDraft)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -148,9 +159,24 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Audio Format & Quality
+            // 2. Theme Mode (`PR #727` Dark / Grey / AMOLED)
             item {
-                SettingsCard(title = "Format audio & Encodage") {
+                SettingsCard(title = "Apparence & Thème") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.themeMode == mode,
+                                onClick = { vm.setThemeMode(mode) },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. Audio Format, Integrity, Quality Guard & ReplayGain (`PR #751`, `PR #752`, `PR #755`)
+            item {
+                SettingsCard(title = "Format audio, Qualité & ReplayGain") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AudioFormat.entries.forEach { fmt ->
                             FilterChip(
@@ -165,10 +191,35 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = DowntifyTextSecondary
                     )
+
+                    SettingsToggleRow(
+                        title = "Vérification d'intégrité par décodage FFmpeg",
+                        subtitle = "Décode chaque téléchargement une fois avant de l'accepter dans la bibliothèque",
+                        checked = settings.verifyAudioIntegrity,
+                        onCheckedChange = { vm.setVerifyAudioIntegrity(it) }
+                    )
+                    SettingsToggleRow(
+                        title = "Ne remplacer qu'avec un audio égal ou meilleur",
+                        subtitle = "Conserve un fichier lossless ou de meilleur débit lors d'un retéléchargement",
+                        checked = settings.keepBetterAudioOnly,
+                        onCheckedChange = { vm.setKeepBetterAudioOnly(it) }
+                    )
+                    SettingsToggleRow(
+                        title = "Écrire les tags ReplayGain 2.0 / Opus R128",
+                        subtitle = "Mesure l'intensité EBU R128 (-18 LUFS / -23 LUFS) dans les métadonnées",
+                        checked = settings.writeReplayGainTags,
+                        onCheckedChange = { vm.setWriteReplayGainTags(it) }
+                    )
+                    SettingsToggleRow(
+                        title = "Normaliser le volume de lecture",
+                        subtitle = "Ajuste automatiquement le niveau sonore d'après la mesure ReplayGain",
+                        checked = settings.normalizePlaybackLoudness,
+                        onCheckedChange = { vm.setNormalizePlaybackLoudness(it) }
+                    )
                 }
             }
 
-            // 3. Artwork Source (`downtify/cover_sources.py`)
+            // 4. Artwork Source (`downtify/cover_sources.py`)
             item {
                 SettingsCard(title = "Source des pochettes individuelles") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,12 +239,12 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Max Track Duration Guard & Concurrency (`MAX_TRACK_DURATION_SECONDS`)
+            // 5. Duration Ceiling, Concurrency & Disk Space Guard (`PR #705`, `PR #736`)
             item {
-                SettingsCard(title = "Protection anti-mix & Parallélisme") {
+                SettingsCard(title = "Plafond de durée, Parallélisme & Garde-fou Disque") {
                     Text("Durée maximale d'une piste :", fontWeight = FontWeight.Medium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(10 to "10 min", 15 to "15 min", 30 to "30 min", 0 to "Illimité").forEach { (minVal, label) ->
+                        listOf(10 to "10 min", 15 to "15 min", 30 to "30 min", 0 to "Jusqu'à 6h").forEach { (minVal, label) ->
                             FilterChip(
                                 selected = settings.maxTrackDurationMinutes == minVal,
                                 onClick = { vm.setMaxDurationMin(minVal) },
@@ -211,39 +262,53 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    Text("Pause automatique si l'espace libre descend sous :", fontWeight = FontWeight.Medium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Désactivé", 250 to "250 Mo", 500 to "500 Mo", 1024 to "1 Go").forEach { (mbVal, label) ->
+                            FilterChip(
+                                selected = settings.minFreeDiskMb == mbVal,
+                                onClick = { vm.setMinFreeDiskMb(mbVal) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                 }
             }
 
-            // 5. Filesystem Organization, LRC & M3U
+            // 6. Filesystem Organization, LRC, M3U & Auto Watch Sync
             item {
-                SettingsCard(title = "Dossiers Music/Loadtify, .lrc & .m3u") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Exporter vers Music/Loadtify/{Artiste}/{Album}/")
-                            Text("Visible dans tous les lecteurs Android", fontSize = 12.sp, color = DowntifyTextSecondary)
-                        }
-                        Switch(
-                            checked = settings.exportPublicMusicFolder,
-                            onCheckedChange = { vm.setExportPublicMusic(it) }
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Enregistrer les paroles synchronisées (.lrc)")
-                            Text("LRCLIB + NetEase côte à côte avec l'audio", fontSize = 12.sp, color = DowntifyTextSecondary)
-                        }
-                        Switch(
-                            checked = settings.saveSyncedLrcSidecar,
-                            onCheckedChange = { vm.setSaveLrc(it) }
-                        )
-                    }
+                SettingsCard(title = "Dossiers Music/Loadtify, .lrc, .m3u & Surveillance") {
+                    SettingsToggleRow(
+                        title = "Exporter vers Music/Loadtify/{Artiste}/{Album}/",
+                        subtitle = "Réutilise les dossiers existants sans sensibilité à la casse",
+                        checked = settings.exportPublicMusicFolder,
+                        onCheckedChange = { vm.setExportPublicMusic(it) }
+                    )
+                    SettingsToggleRow(
+                        title = "Enregistrer les paroles synchronisées (.lrc)",
+                        subtitle = "LRCLIB + NetEase côte à côte avec l'audio",
+                        checked = settings.saveSyncedLrcSidecar,
+                        onCheckedChange = { vm.setSaveLrc(it) }
+                    )
+                    SettingsToggleRow(
+                        title = "Vérifier automatiquement les éléments surveillés",
+                        subtitle = "Synchronisation planifiée avec budget temps maîtrisé au démarrage",
+                        checked = settings.autoSyncWatchesOnStart,
+                        onCheckedChange = { vm.setAutoSyncWatchesOnStart(it) }
+                    )
                 }
             }
 
-            // 6. YouTube Cookies & yt-dlp Nightly Engine
+            // 7. yt-dlp Auto-Update & YouTube Cookies Health (`PR #733`, `PR #707`)
             item {
                 SettingsCard(title = "Moteur yt-dlp & Cookies YouTube") {
                     Text("État : $engineStatus", color = DowntifyAccent, fontWeight = FontWeight.SemiBold)
+                    SettingsToggleRow(
+                        title = "Mettre à jour yt-dlp automatiquement",
+                        subtitle = "Vérification quotidienne + mise à jour d'urgence si YouTube change ses pages",
+                        checked = settings.autoUpdateYtDlp,
+                        onCheckedChange = { vm.setAutoUpdateYtDlp(it) }
+                    )
                     OutlinedButton(
                         onClick = {
                             scope.launch {
@@ -252,7 +317,7 @@ fun SettingsScreen(
                             }
                         }
                     ) {
-                        Text("Mettre à jour yt-dlp (Nightly)")
+                        Text("Mettre à jour yt-dlp maintenant (Nightly)")
                     }
                     Spacer(Modifier.height(4.dp))
                     OutlinedTextField(
@@ -262,37 +327,75 @@ fun SettingsScreen(
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    val healthColor = when (cookiesHealth.state) {
+                        CookiesHealthState.VALID_AUTHENTICATED -> DowntifyAccent
+                        CookiesHealthState.SIGNED_OUT, CookiesHealthState.EXPIRED -> DowntifyWarning
+                        CookiesHealthState.NOT_CONFIGURED -> DowntifyTextSecondary
+                    }
+                    Text(cookiesHealth.messageFr, fontSize = 12.sp, color = healthColor)
                     OutlinedButton(onClick = { vm.setYoutubeCookies(cookiesDraft) }) {
                         Text("Enregistrer cookies.txt")
                     }
                 }
             }
 
-            // 7. Genius Token Override & Storage Stats
+            // 8. Doctor, Stats, Trash & Genius Token
             item {
-                SettingsCard(title = "Stockage, Corbeille & Jeton Genius") {
+                SettingsCard(title = "Doctor, Statistiques, Corbeille & Jeton Genius") {
                     Text(
-                        "Bibliothèque : ${activeTracks.size} titres (${"%.1f".format(totalLibraryMb)} Mo) · Corbeille : ${trashTracks.size} titres",
+                        "Bibliothèque : ${activeTracks.size} titres (${String.format(Locale.FRANCE, "%.1f", totalLibraryMb)} Mo) · Corbeille : ${trashTracks.size} titres",
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    OutlinedButton(onClick = onOpenTrash) {
-                        Text("Ouvrir la corbeille (${trashTracks.size})")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onOpenDoctor) {
+                            Icon(Icons.Rounded.HealthAndSafety, null, Modifier.size(16.dp), tint = DowntifyAccent)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Doctor & Stockage")
+                        }
+                        OutlinedButton(onClick = onOpenStats) {
+                            Icon(Icons.Rounded.BarChart, null, Modifier.size(16.dp), tint = DowntifyAccent)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Statistiques")
+                        }
+                        OutlinedButton(onClick = onOpenTrash) {
+                            Text("Corbeille (${trashTracks.size})")
+                        }
                     }
+                    Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
                         value = geniusDraft,
                         onValueChange = { geniusDraft = it },
-                        label = { Text("Jeton API Genius personnalisé (optionnel)") },
+                        label = { Text("Jeton d'accès Genius personnalisé (optionnel)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(onClick = { vm.setCustomGeniusToken(geniusDraft) }) {
-                        Text("Enregistrer le jeton")
+                        Text("Enregistrer le jeton Genius")
                     }
                 }
             }
 
-            item { Spacer(Modifier.height(100.dp)) }
+            item { Spacer(Modifier.height(80.dp)) }
         }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(subtitle, fontSize = 12.sp, color = DowntifyTextSecondary)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -305,12 +408,12 @@ private fun SettingsCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(DowntifySurface)
-            .border(1.dp, DowntifyBorder, RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = DowntifyAccent)
+        Text(title, style = MaterialTheme.typography.titleMedium)
         content()
     }
 }

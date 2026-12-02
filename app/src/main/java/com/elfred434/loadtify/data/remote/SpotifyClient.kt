@@ -685,6 +685,32 @@ object SpotifyClient {
         sha256Hash: String,
         variables: JsonObject
     ): JsonObject? {
+        val activeHash = SpotifyHashStore.currentHash(operationName, sha256Hash)
+        val result = executePartnerGraphQlOnce(token, operationName, activeHash, variables) ?: return null
+
+        // Auto-repair stale PersistedQueryNotFound hash on the fly (`downtify/spotify_hashes.py`, PR #735)
+        if (SpotifyHashStore.isPersistedQueryStale(result)) {
+            val repaired = SpotifyHashStore.repairStaleHash(
+                operation = operationName,
+                staleHash = activeHash,
+                builtinHash = sha256Hash
+            )
+            if (repaired != null && repaired != activeHash) {
+                val retried = executePartnerGraphQlOnce(token, operationName, repaired, variables) ?: return null
+                return if (retried.containsKey("errors") && retried.obj("data") == null) null else retried
+            }
+            return null
+        }
+
+        return if (result.containsKey("errors") && result.obj("data") == null) null else result
+    }
+
+    private suspend fun executePartnerGraphQlOnce(
+        token: String,
+        operationName: String,
+        sha256Hash: String,
+        variables: JsonObject
+    ): JsonObject? {
         val extensions = buildJsonObject {
             putJsonObject("persistedQuery") {
                 put("version", 1)
@@ -694,19 +720,21 @@ object SpotifyClient {
         val encVars = URLEncoder.encode(variables.toString(), "UTF-8")
         val encExt = URLEncoder.encode(extensions.toString(), "UTF-8")
         val url = "$PARTNER_GQL_URL?operationName=$operationName&variables=$encVars&extensions=$encExt"
-
-        val body = HttpClients.getText(
-            url = url,
-            headers = mapOf(
-                "Authorization" to "Bearer $token",
-                "app-platform" to "WebPlayer",
-                "Accept" to "application/json"
-            )
-        ) ?: return null
+        val headers = mapOf(
+            "Authorization" to "Bearer $token",
+            "app-platform" to "WebPlayer",
+            "Accept" to "application/json"
+        )
 
         return runCatching {
-            val parsed = HttpClients.json.parseToJsonElement(body).jsonObject
-            if (parsed.containsKey("errors") && parsed.obj("data") == null) null else parsed
+            SpotifyThrottleGate.awaitTurn()
+            var resp = HttpClients.getResponse(url = url, headers = headers) ?: return@runCatching null
+            if (resp.statusCode == 429) {
+                SpotifyThrottleGate.onRateLimited(resp.retryAfterHeader)
+                resp = HttpClients.getResponse(url = url, headers = headers) ?: return@runCatching null
+            }
+            if (!resp.isSuccessful || resp.body.isNullOrBlank()) return@runCatching null
+            HttpClients.json.parseToJsonElement(resp.body).jsonObject
         }.getOrNull()
     }
 

@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,13 +27,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ClearAll
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +47,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -69,30 +75,65 @@ import com.elfred434.loadtify.ui.components.CatalogSongRow
 import com.elfred434.loadtify.ui.components.CoverArtwork
 import com.elfred434.loadtify.ui.components.ReplaceAudioDialog
 import com.elfred434.loadtify.ui.theme.DowntifyAccent
-import com.elfred434.loadtify.ui.theme.DowntifyBorder
 import com.elfred434.loadtify.ui.theme.DowntifyDanger
-import com.elfred434.loadtify.ui.theme.DowntifySurface
 import com.elfred434.loadtify.ui.theme.DowntifyTextSecondary
+import com.elfred434.loadtify.ui.theme.DowntifyWarning
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QueueScreen(vm: MainViewModel) {
     val tasks by vm.queueTasks.collectAsState()
     val isPaused by vm.downloadManager.isPaused.collectAsState()
+    val pauseReason by vm.downloadManager.pauseReason.collectAsState()
+    val playlists by vm.playlistsWithTracks.collectAsState()
     var taskForCustomAudio by remember { mutableStateOf<QueueTaskEntity?>(null) }
+    var filterTab by remember { mutableIntStateOf(0) } // 0=All, 1=Active, 2=Still Missing, 3=Completed
 
     val activeCount = tasks.count { it.status == TaskState.DOWNLOADING || it.status == TaskState.QUEUED }
     val failedCount = tasks.count { it.status == TaskState.FAILED }
+    val stillMissingTasks = tasks.filter { it.status == TaskState.FAILED && it.stillMissing }
+    val completedCount = tasks.count { it.status == TaskState.COMPLETED }
+    // PR #713 Wanted count: missing expected tracks across playlists + stillMissing queue tasks
+    val wantedFromPlaylists = playlists.sumOf { (it.playlist.expectedCount - it.tracks.size).coerceAtLeast(0) }
+    val wantedTotal = maxOf(stillMissingTasks.size, wantedFromPlaylists)
+
+    val visibleTasks = when (filterTab) {
+        1 -> tasks.filter { it.status == TaskState.DOWNLOADING || it.status == TaskState.QUEUED }
+        2 -> stillMissingTasks
+        3 -> tasks.filter { it.status == TaskState.COMPLETED }
+        else -> tasks
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text("File de téléchargement", style = MaterialTheme.typography.headlineMedium)
             Text(
-                "$activeCount actif(s) · ${tasks.count { it.status == TaskState.COMPLETED }} terminé(s) · $failedCount échec(s)",
+                "$activeCount actif(s) · $completedCount terminé(s) · $failedCount échec(s)" +
+                    if (wantedTotal > 0) " · $wantedTotal recherché(s)" else "",
                 style = MaterialTheme.typography.bodyMedium,
                 color = DowntifyTextSecondary
             )
+
+            // PR #736 Disk Space Guard auto-pause warning banner
+            if (isPaused && pauseReason.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DowntifyWarning.copy(alpha = 0.16f))
+                        .border(1.dp, DowntifyWarning, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Warning, null, tint = DowntifyWarning, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(pauseReason, fontSize = 12.sp, color = DowntifyWarning, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = {
                         if (isPaused) vm.downloadManager.resumeQueue() else vm.downloadManager.pauseQueue()
@@ -111,7 +152,7 @@ fun QueueScreen(vm: MainViewModel) {
                     OutlinedButton(onClick = { vm.downloadManager.retryAllFailed() }) {
                         Icon(Icons.Rounded.Refresh, null, Modifier.size(18.dp), tint = DowntifyAccent)
                         Spacer(Modifier.width(4.dp))
-                        Text("Tout relancer")
+                        Text("Tout relancer ($failedCount)")
                     }
                 }
                 OutlinedButton(onClick = { vm.downloadManager.clearFinishedTasks() }) {
@@ -120,22 +161,43 @@ fun QueueScreen(vm: MainViewModel) {
                     Text("Nettoyer")
                 }
             }
+
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val tabs = listOf(
+                    "Tous (${tasks.size})",
+                    "Actifs ($activeCount)",
+                    "Toujours manquants (${stillMissingTasks.size})",
+                    "Terminés ($completedCount)"
+                )
+                itemsIndexed(tabs) { idx, label ->
+                    FilterChip(
+                        selected = filterTab == idx,
+                        onClick = { filterTab = idx },
+                        label = { Text(label) }
+                    )
+                }
+            }
         }
 
-        if (tasks.isEmpty()) {
+        if (visibleTasks.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Aucun téléchargement dans la file.", color = DowntifyTextSecondary)
+                Text(
+                    if (filterTab == 2) "Aucune piste toujours manquante."
+                    else "Aucun téléchargement dans cette vue.",
+                    color = DowntifyTextSecondary
+                )
             }
         } else {
             LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
-                items(tasks, key = { it.taskId }) { task ->
+                items(visibleTasks, key = { it.taskId }) { task ->
                     Column(
                         modifier = Modifier
                             .padding(horizontal = 16.dp, vertical = 6.dp)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(DowntifySurface)
-                            .border(1.dp, DowntifyBorder, RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
                             .padding(12.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -157,7 +219,7 @@ fun QueueScreen(vm: MainViewModel) {
                                 }
                                 Text(
                                     text = if (task.status == TaskState.FAILED && task.errorMessage.isNotBlank()) {
-                                        "Échec : ${task.errorMessage}"
+                                        "Échec (${task.failureCount}×) : ${task.errorMessage}"
                                     } else {
                                         task.statusDetail
                                     },
@@ -177,6 +239,41 @@ fun QueueScreen(vm: MainViewModel) {
                                 }
                                 IconButton(onClick = { vm.downloadManager.retryTask(task.taskId) }) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = "Relancer", tint = DowntifyAccent)
+                                }
+                                if (filterTab == 2 && task.stillMissing) {
+                                    IconButton(onClick = { vm.downloadManager.dismissStillMissing(task.taskId) }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Ignorer", tint = DowntifyTextSecondary)
+                                    }
+                                }
+                            }
+                        }
+
+                        // PR #725 `FailedBySource.vue`: Per-source attempt breakdown
+                        val attempts = task.sourceAttempts
+                        if (attempts.isNotEmpty() && task.status == TaskState.FAILED) {
+                            Spacer(Modifier.height(8.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text("Détail par source audio :", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = DowntifyTextSecondary)
+                                attempts.forEach { rec ->
+                                    val c = when (rec.outcome) {
+                                        "OK" -> DowntifyAccent
+                                        "FAILED" -> DowntifyDanger
+                                        else -> DowntifyTextSecondary
+                                    }
+                                    Text(
+                                        text = "• ${rec.source} [${rec.outcome}] — ${rec.detail}",
+                                        fontSize = 10.sp,
+                                        color = c,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -387,6 +484,8 @@ fun WatchMonitorScreen(
     val items by vm.watchItems.collectAsState()
     var urlInput by remember { mutableStateOf("") }
 
+    val unreadableCount = items.count { it.consecutiveReadFailures > 0 }
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(8.dp)) {
             IconButton(onClick = onBack) {
@@ -404,10 +503,33 @@ fun WatchMonitorScreen(
 
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(
-                "Surveillez une playlist ou un artiste Spotify / Deezer / YouTube Music : seuls les nouveaux titres absents de votre bibliothèque seront téléchargés.",
+                "Surveillez une playlist ou un artiste Spotify / Deezer / YouTube Music : suivi automatique des renommages, des nouvelles sorties inédites et des pochettes.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = DowntifyTextSecondary
             )
+
+            // PR #737 (`watch_reads.py`): Banner when watched playlists become private/unreadable
+            if (unreadableCount > 0) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(DowntifyDanger.copy(alpha = 0.14f))
+                        .border(1.dp, DowntifyDanger, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Warning, null, tint = DowntifyDanger, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "$unreadableCount élément(s) surveillé(s) inaccessible(s) (playlist devenue privée ou supprimée).",
+                        fontSize = 12.sp,
+                        color = DowntifyDanger
+                    )
+                }
+            }
+
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
@@ -434,27 +556,38 @@ fun WatchMonitorScreen(
 
         LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
             items(items, key = { it.watchId }) { w ->
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
                 ) {
-                    CoverArtwork(model = w.coverUrl, size = 52.dp, cornerRadius = 10.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(w.name, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "${w.kind} · ${w.lastKnownCount} titres connus",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = DowntifyTextSecondary
-                        )
-                    }
-                    IconButton(onClick = { vm.syncWatchItem(w) }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Synchroniser", tint = DowntifyAccent)
-                    }
-                    IconButton(onClick = { vm.removeWatchItem(w.watchId) }) {
-                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Supprimer", tint = DowntifyTextSecondary)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CoverArtwork(model = w.coverUrl, size = 54.dp, cornerRadius = 10.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(w.name, style = MaterialTheme.typography.titleMedium)
+                            val kindLabel = if (w.kind == "ARTIST") "${w.lastKnownCount} sorties suivies" else "${w.lastKnownCount} titres suivis"
+                            val newBadge = if (w.lastSyncedNewCount > 0) " · +${w.lastSyncedNewCount} nouveau(x)" else ""
+                            Text(
+                                "${w.kind} · $kindLabel$newBadge",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = DowntifyTextSecondary
+                            )
+                            if (w.consecutiveReadFailures > 0) {
+                                Text(
+                                    "Inaccessible (${w.consecutiveReadFailures}×) : ${w.lastReadError}",
+                                    fontSize = 11.sp,
+                                    color = DowntifyDanger,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                        IconButton(onClick = { vm.syncWatchItem(w) }) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Synchroniser", tint = DowntifyAccent)
+                        }
+                        IconButton(onClick = { vm.removeWatchItem(w.watchId) }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Supprimer", tint = DowntifyTextSecondary)
+                        }
                     }
                 }
             }
@@ -469,6 +602,7 @@ fun PodcastsScreen(
 ) {
     val state by vm.podcastState.collectAsState()
     val subs by vm.podcastSubs.collectAsState()
+    val progressMap by vm.podcastProgressMap.collectAsState()
 
     val activeShow = state.activeShow
     if (activeShow != null) {
@@ -491,21 +625,49 @@ fun PodcastsScreen(
             } else {
                 LazyColumn(contentPadding = PaddingValues(bottom = 110.dp)) {
                     items(state.activeEpisodes, key = { it.guid }) { ep ->
-                        Row(
+                        val savedProg = progressMap[ep.guid]
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { vm.playerController.playPodcastEpisode(ep) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .clickable { vm.playPodcastEpisodeWithResume(ep, activeShow.feedUrl) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
-                            CoverArtwork(model = ep.showArtworkUrl, size = 48.dp, cornerRadius = 8.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(ep.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(ep.pubDate, style = MaterialTheme.typography.bodyMedium, color = DowntifyTextSecondary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CoverArtwork(model = ep.showArtworkUrl, size = 48.dp, cornerRadius = 8.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (savedProg?.completed == true) {
+                                            Icon(
+                                                Icons.Rounded.CheckCircle,
+                                                contentDescription = "Écouté",
+                                                tint = DowntifyAccent,
+                                                modifier = Modifier.size(15.dp).padding(end = 4.dp)
+                                            )
+                                        }
+                                        Text(ep.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    val subText = buildString {
+                                        append(ep.pubDate)
+                                        if (savedProg != null && !savedProg.completed && savedProg.positionMs > 3_000L) {
+                                            append(" · Reprendre à ${savedProg.positionMs / 60_000L} min")
+                                        } else if (savedProg?.completed == true) {
+                                            append(" · Écouté")
+                                        }
+                                    }
+                                    Text(subText, style = MaterialTheme.typography.bodyMedium, color = DowntifyTextSecondary)
+                                }
+                                IconButton(onClick = { vm.downloadPodcastEpisode(ep) }) {
+                                    Icon(Icons.Rounded.Download, contentDescription = "Télécharger", tint = DowntifyAccent)
+                                }
                             }
-                            IconButton(onClick = { vm.downloadPodcastEpisode(ep) }) {
-                                Icon(Icons.Rounded.Download, contentDescription = "Télécharger", tint = DowntifyAccent)
+                            if (savedProg != null && savedProg.durationMs > 0L && !savedProg.completed && savedProg.positionMs > 0L) {
+                                Spacer(Modifier.height(6.dp))
+                                LinearProgressIndicator(
+                                    progress = { (savedProg.positionMs.toFloat() / savedProg.durationMs.toFloat()).coerceIn(0f, 1f) },
+                                    color = DowntifyAccent,
+                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp))
+                                )
                             }
                         }
                     }

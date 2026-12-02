@@ -51,7 +51,7 @@ jobs:
           elif [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             VERSION_NAME="${GITHUB_REF_NAME#v}"
           else
-            VERSION_NAME="3.0.${GITHUB_RUN_NUMBER}"
+            VERSION_NAME="3.1.${GITHUB_RUN_NUMBER}"
           fi
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
@@ -145,14 +145,14 @@ jobs:
             dist/*.apk
             dist/SHA256SUMS.txt
           body: |
-            ## Loadtify v${{ steps.meta.outputs.version_name }} — Réécriture intégrale (Moteur Downtify v3.14)
+            ## Loadtify v${{ steps.meta.outputs.version_name }} — Parité complète Downtify (`e1f13312`)
 
-            - **Résolution Spotify Partner GraphQL sans compte (`fetchPlaylist` & Discographie complète)** :
-              - Extraction paginée illimitée des playlists Spotify, albums individuels (`albumOfTrack`), artistes structurés, pochettes carrées haute définition et mosaïque 2×2 automatique.
-            - **Catalogue & Enrichissement HD 1200×1200 (`YouTube Music InnerTube` · `iTunes` · `Deezer` · `Spotify`)** :
-              - Mesure réelle de la résolution des pochettes (`1200×1200` YouTube Music / iTunes, `1000×1000` Deezer, `640×640` Spotify) sans jamais réutiliser l'image d'une playlist.
-            - **Zéro Retéléchargement, Playlists `.m3u` & Paroles Synchronisées `.lrc`** :
-              - Tout morceau déjà présent dans la bibliothèque locale est lié instantanément aux playlists sans retéléchargement, avec déduplication des doublons intra-playlist (`SongIdentity` + `ISRC`), paroles synchronisées (`LRCLIB` + `NetEase`), import CSV (`Exportify`/`Soundiiz`), Surveillance (`Watch`), Podcasts, Corbeille et streaming hybride.
+            - **Résilience Spotify & Téléchargement (`SpotifyHashStore` · `SpotifyThrottleGate` · Retries intelligents)** :
+              - Auto-réparation à chaud des hashes GraphQL Spotify (`PersistedQueryNotFound` + chunks lazy `xpui-routes-artist`), barrière globale `Retry-After` sur `HTTP 429` (`MAX_WAIT = 120s`), retries automatiques sur `"The page needs to be reloaded"` + mise à jour `yt-dlp` Nightly d'urgence, et exclusion dynamique des `format_id` illisibles.
+            - **Qualité Audio, ReplayGain 2.0 / Opus R128 & Intégrité FFmpeg** :
+              - Vérification d'intégrité par décodage FFmpeg complet, protection `overwrite_keep_better` (lossless préservé, seuil `>= 90 %`), tags `REPLAYGAIN_TRACK_GAIN` (`-18 LUFS`) & `R128_TRACK_GAIN` Opus Q7.8 (`-23 LUFS`), normalisation sonore à la lecture, et mise à niveau des pistes bas débit.
+            - **Statistiques d'écoute, Liens sauvegardés (Streaming sans téléchargement), Doctor & Stockage** :
+              - Page **Statistiques** (`7j` / `30j` / `90j` / `1a` / `Tout`), **Liens sauvegardés** pour écouter playlists & albums en streaming sans télécharger, **Doctor** (scanner d'intégrité, recalcul ReplayGain, prévision d'espace disque & garde-fou `StatFs`), onglet **Toujours manquants** avec détail par source, reprise des épisodes **Podcasts**, et thèmes **Dark / Grey / AMOLED**.
             - **Recommandé (smartphones récents)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-arm64-v8a.apk`
             - **Universel (toutes architectures)** : `Loadtify-v${{ steps.meta.outputs.version_name }}-universal.apk`
 
